@@ -53,6 +53,17 @@ no service, key or package beyond Python's standard library. Everything else sta
 14. Finitely many cases never confirm an unbounded claim, but one counterexample refutes it.
 15. Verdicts and acceptance are given by an agent or a human, not computed by the tool. qcet guards against careless
     and biased work, not against deliberate cheating: whoever wants to cheat can edit the files.
+16. Memory (M) is knowledge about how to work in this project, kept as hand-edited Markdown in `.qcet-memory/`: not in
+    `.qcet/`, which only the CLI changes, and not in a harness's private memory, which other agents cannot read. It
+    has no tiers. A lesson someone relies on as a result becomes a claim; a decision on direction belongs to Q.
+17. qcet fixes where memory is pushed, not which documents exist: tasks vary too much for fixed roles. The push points
+    are qcet's own nodes (`brief`, `e.new`, `e.start`, `t.claim`, `fail`, `e.close`, `t.done`). A section opts in
+    on its heading line with `<!-- when: <nodes> | if: <words> -->` (`e.new:proof` limits a node to one evidence
+    kind; `if` requires one of the words in the evidence or task text), and the node prints its entry titles. Only
+    pushed sections have a format and size limit, because they enter the agent's context. `init` seeds one example,
+    `qcet-tutorial.md`.
+18. AGENTS.md holds the project's must-read text and a block between `qcet:begin` and `qcet:end` that qcet writes and
+    upgrades. The rules must sit in AGENTS.md itself: harnesses load that file and do not all follow links.
 
 ## Found by the pilot (number theory, n | 2^n + 1)
 

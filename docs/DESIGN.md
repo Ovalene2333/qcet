@@ -94,6 +94,37 @@ same way, and needs no service, key or package beyond Python's standard library.
     interactive terminal or `QCET_HUMAN=1`; `other` needs `--who` at close and a different `--who` at review.
     `reject` keeps the support from counting, with the notes shown. It replaces the Lean-only review of 0.3, whose
     reviews still count.
+24. `brief` is bounded (0.5). It is read at the start of every session, so its length is a cost paid again and again;
+    printing every claim made it grow with the project (60 claims, 69 lines). Past `brief_max_items` per list it
+    shows what needs attention (contested, awaiting review, flagged, stale, running), then what changed last, and
+    counts the rest. Errors are never cut. STATE.md stays complete; it is read on demand.
+25. A confirm attempt stopped after its start is listed under its claims (0.5), with no tier change. Parked until
+    0.5 as mattering only for noisy measurements near a threshold; unattended long runs are exactly where a stop and
+    retry after seeing numbers repeats unseen (EvidenceTree's 53.98%). Stops before the start are not listed: nothing
+    was seen.
+26. Staleness (0.5): a result may list its inputs under `## Depends on` in `result.md`; the close records a hash of
+    each file, with CRLF read as LF so a checkout on another platform matches. When one changes, appears or goes
+    away, `brief` and `check` warn, per claim the evidence still counts toward, until newer evidence of at least its
+    strength closes for that claim or `e refresh` records the files again with a reason (as `c resolve` explains an
+    against in the open). No tier drop, no cascade (21). Hashing is the one file hash in qcet; criteria stay frozen
+    by text (3). Staleness is not in STATE.md, which must stay a function of the event stream: otherwise every code
+    change would need a `render` before the commit hook let it through. The hook (`check --quiet`) skips hashing.
+27. Branches are merged by `qcet.py merge`, run when `git merge` stops on `.qcet/events.jsonl` (0.5). Both sides
+    always append at the end of the file, so git always stops there when both changed it, and the conflict markers
+    make every command refuse and name `merge`. Not a git merge driver: a driver sees one file and cannot move
+    evidence folders, and it is not installed in a fresh clone. Events carry a uid and are matched by it (older
+    events by content), so merging the same branches again in either direction adds nothing twice; matching by
+    position would duplicate a long-lived branch's work on its second merge. Items only the other branch created get
+    the next free ids here; references, free text in its events, and the Markdown in its new evidence folders are
+    rewritten in one pass. Verdicts and claim marks carry the wording they were for, not a version number, because
+    version numbers differ between branches. Two branches changing the same item (status, wording, criteria,
+    verdicts, a review of one claim by one evidence) is a real conflict: `merge` lists them and a human picks a side
+    (`--prefer`); the other side's events about them are dropped and kept whole in the merge record, which later
+    merges honour. Rebase and cherry-pick replay commits one at a time and would renumber repeatedly, so `merge`
+    refuses during them.
+28. No harness adapters (SessionStart or Stop hooks). Agents follow AGENTS.md well enough in practice, so "start
+    every session with `brief`" stays a rule in the generated block. The git hook stays: it guards the commit, not
+    the session.
 
 ## Closed construction and open research (2026-11-28)
 
@@ -117,7 +148,8 @@ The one structural difference is staleness. A research claim is about the world 
 project's code does; "the tests pass" holds for one commit. At the closed end, then, qcet adds only three things to a
 tracker and CI: acceptance criteria are fixed before the run; an agent's verdict can be made to count only once a
 configured reviewer (a human, or another agent such as CI) accepts it (23; per evidence kind now, per human-owned
-claim planned); and acceptance evidence is bound to a commit (planned). The project should be described that narrowly, not as covering every kind of work.
+claim planned); and acceptance evidence shows as stale when its declared inputs change (26; binding it to a commit
+is open). The project should be described that narrowly, not as covering every kind of work.
 
 Planned, in this order:
 
@@ -125,11 +157,10 @@ Planned, in this order:
    confirm-level evidence; same gate as `c review` (`QCET_HUMAN=1`). Answers the open question of who may change C.
    The review setting (23), per evidence kind today, would then also apply per human-owned claim. A claim may link a
    document with the reasons (`--doc`, as tasks do), which is where a decision's why goes.
-2. Staleness, shown and not enforced (21): evidence may declare the files it depends on, its close records the
-   commit, and when those files change the claim shows as stale in `brief` and STATE.md, with no tier drop and no
-   cascade to the claims that use it, until new evidence closes. Declaring is optional. The rule is the same at
-   both ends: a research result computed by a script goes stale when the script changes, so claims need no "about
-   the code" type.
+2. Staleness, shown and not enforced (21). Done in 0.5 (decision 26), with two changes from this plan: the close
+   records file hashes, not a commit (a result is often computed on uncommitted code), and it shows in `brief` and
+   `check` but not STATE.md. The rule is the same at both ends: a research result computed by a script goes stale
+   when the script changes, so claims need no "about the code" type.
 3. Tasks gated on claims: `t add --needs C3` refuses `t claim` until C3 is *confirmed*. This is the engineering
    order (proof of concept, then bulk work, then acceptance) without making tasks serve the concept. Opt-in by
    whoever adds the task.
@@ -182,17 +213,12 @@ evidence against, suspension and piles of explore-level evidence were not exerci
 - Recording sample ids per run so `check` can verify "cases not looked at" mechanically.
 - Who may change Q and C when several agents work in parallel (v0: any session; the prompt asks to consult the human).
   For C, planned: claim ownership (see Closed construction and open research). Q stays open.
-- Harness adapters beyond the git hook: SessionStart and Stop hooks for Claude Code, Codex and OpenCode.
 - Checking numbers in `result.md` against the source files, not only that the files exist.
 - `computation` also fits declared literature searches and whole-codebase audits ("no endpoint skips the auth check").
   A name like `exhaustive` would say what it means: the whole declared scope was checked.
-- Staleness is planned (see Closed construction and open research). Open: how evidence declares its files (paths,
-  globs), and how a stale flag clears without a rerun when the change did not matter.
-- Agents on separate git branches each append to `events.jsonl`; merging two branches will conflict.
-- Parked (2026-11-28): a confirm attempt closed as stopped shows only in the evidence table, not under its claim. A
-  claim confirmed on the third try then reads like one that passed at once, and the held-out cases were already seen
-  while fixing. It matters only for noisy measurements near a threshold (seeds, benchmarks, A/B tests, sampled LLM
-  evals) stopped after results were seen; not for Lean, exhaustive computations, regression tests, or stops before
-  any result (OOM, quota), which since 0.4 suspend the evidence and are redone inside it (22). EvidenceTree measured the extreme form (53.98% false support when an automated search
-  discards and retries). Smallest fix if needed: list stopped confirm attempts with their reasons under the claim
-  and count them in `brief`; no tier change.
+- Staleness (26): whether acceptance evidence at the closed end should also be bound to a commit, and whether large
+  data inputs need a cheaper check than hashing at every `brief`.
+- Merging (27): ids mentioned outside the moved evidence folders (memory, linked documents, evidence that existed
+  before the branch) are listed, not rewritten. A long-lived branch that merges main back in may number some items
+  differently from main; each branch is consistent and merges translate, but people reading both may be confused.
+  If that bites, the branch could adopt main's numbering when it merges main. Not tried with real agents yet.

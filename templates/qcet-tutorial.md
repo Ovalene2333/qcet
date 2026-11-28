@@ -26,4 +26,4 @@ Sections without `when` are ordinary notes, read when needed.
 
 ## Writing up an experiment <!-- when: e.close:experiment -->
 
-- **Report every confirm attempt for this claim, stopped ones included**: a claim confirmed on the third try reads like one that passed at once; say in the result which attempts were stopped after their numbers were seen, and why. Source: qcet docs/DESIGN.md, open questions.
+- **Say why earlier confirm attempts for this claim were stopped**: qcet lists them under the claim, but only the result can say which were stopped after their numbers were seen, and why. Source: qcet docs/DESIGN.md, decision 25.

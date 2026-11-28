@@ -80,6 +80,36 @@ evidence count as explore level. Data that suggested a claim cannot be its evide
 Weakening is one-way: a confirm-level *support* can always be downgraded to a hint (`c weaken`), but a verdict
 *against* can only be explained in the open (`c resolve`), never hidden.
 
+A confirm attempt closed as `stopped` after its start stays listed under each claim it served ("2 stopped confirm
+attempts: E3, E5"), so a claim confirmed on the third try does not read like one that passed at once. The tier does
+not change.
+
+## Long-running and parallel work
+
+**A bounded brief.** `brief` prints everything while the project is small. Past `brief_max_items` (20) per list it
+shows the claims that need attention (contested, awaiting review, flagged, stale, running), then the most recently
+changed ones, and counts the rest by tier; the same for evidence in progress, tasks and warnings. Errors are always
+printed. STATE.md stays complete.
+
+**Stale results.** A result can list its inputs (code, scripts, data; files, folders or globs) under
+`## Depends on` in `result.md`. The close records a hash of each file (line endings ignored, so a checkout on another
+platform matches). When one changes, appears or goes away, `brief` and `check` show the claims resting on that
+evidence as stale, until newer evidence for the claim closes, or `e refresh E3 "why"` records the files as they are
+now with a reason in the open. The tier does not drop and nothing cascades. STATE.md does not show it, because it is
+generated from the event stream alone; and the git hook does not hash files, so commits stay fast.
+
+**Branches.** Agents on separate branches or worktrees each record their own events. When `git merge` stops on
+`.qcet/events.jsonl`, `qcet.py merge` joins the two records: events are matched by a uid, so merging the same
+branches again, in either direction, adds nothing twice; items only the other branch created get the next free ids
+here, and its new evidence folders move with them, with ids in their Markdown files rewritten. Verdicts keep the
+wording they were given for: if this branch reworded a claim, the other branch's verdicts show as given for older
+wording. When both branches changed the same item (closed the same evidence, claimed the same task, reworded the
+same claim), it stops and lists them; a human chooses with `--prefer ours|theirs`, and the other side's events about
+them are dropped and kept in the merge record. Each branch's ids are consistent; a long-lived branch that merges
+main back in may number some items differently from main, and the merge translates between them. Ids mentioned in
+other files (memory, linked documents, commit messages) are not rewritten; the merge lists the files that may need
+it.
+
 ## Memory (M)
 
 Q/C/E/T record the work; `.qcet-memory/` records how to work here: pitfalls, commands, paths, machines, conventions.
@@ -144,10 +174,13 @@ Only steps where the wrong path looks fine and would quietly corrupt a result (s
 - two commands writing at once: a lock in `.qcet/` serialises them (found by the many-agents scenario);
 - a design with two `## Criteria` sections;
 - `init` where AGENTS.md has a broken qcet block;
-- hand edits to `.qcet/events.jsonl` (sequence gaps) or `STATE.md` (`check` fails, and the git hook blocks the commit).
+- hand edits to `.qcet/events.jsonl` (sequence gaps) or `STATE.md` (`check` fails, and the git hook blocks the commit);
+- a `## Depends on` entry that matches no file or lies outside the project;
+- `merge` where both branches changed the same item, until `--prefer` says which side to keep; and during a rebase or
+  cherry-pick, which replay commits one at a time.
 
 Warned by `check`, never refused: memory format and size, a long must-read, an outdated qcet block in AGENTS.md,
-suspended evidence, support awaiting review.
+suspended evidence, support awaiting review, stale inputs.
 
 ## Quick start
 
@@ -171,12 +204,17 @@ AGENTS.md              the project's must-read, then the qcet block (generated; 
 .qcet-memory/          how to work here: hand-edited notes, some sections pushed at moments
 qcet.py                this tool, copied in
 .qcet/events.jsonl     append-only event stream; the only state, written only by qcet.py
-.qcet/config.json      mode, review, memory limits
+.qcet/config.json      mode, review, memory and brief limits
 STATE.md               generated overview
 evidence/E<n>_<slug>/  design.md, result.md, and log.md from the first `e log`
 ```
 
 ## Status
+
+Version 0.5 is for projects that run long and in parallel: a bounded `brief`, stopped confirm attempts listed under
+their claims, results that show as stale when their declared inputs change, and `merge` for branches. Upgrading from
+0.4: run `python3 qcet.py agents` for the new rules; old events need no change (merges match them by content), and
+existing results declare no inputs until new evidence lists some.
 
 Version 0.4: proofs are checked like tests, review is configurable per evidence kind, a failed task suspends its
 evidence, and memory problems are warnings. 0.4.1 adds per-command help and refusals that name the next step,
@@ -187,6 +225,6 @@ unless the config asks for it (`"review": {"proof": "human"}`), and `proof_check
 ## Tests
 
 ```sh
-python3 -m unittest discover -s tests
+python3 -m unittest discover -s tests               # test_long.py: brief limits, staleness, merging branches
 QCET_REGEN=1 python3 -m unittest tests.test_memory   # after changing the generated texts: rewrite templates/
 ```

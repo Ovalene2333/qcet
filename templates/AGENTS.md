@@ -3,7 +3,7 @@
 <!-- Must-read for anyone working here: the goal, hard limits, where things are. Keep it short (`qcet.py check`
      warns when it grows long). Lessons, commands and paths go in .qcet-memory/. -->
 
-<!-- qcet:begin 0.4.1: written by qcet.py; `python3 qcet.py agents` rewrites this block, so edit outside it -->
+<!-- qcet:begin 0.5.0: written by qcet.py; `python3 qcet.py agents` rewrites this block, so edit outside it -->
 ## Working rules (qcet)
 
 This project records its work with qcet (`python3 qcet.py`): questions (Q) → claims (C) → evidence (E) → tasks (T),
@@ -14,9 +14,11 @@ and keeps what agents learn about working here in `.qcet-memory/` (M). Start eve
 
 - Change project state only through `qcet.py`; never edit `.qcet/` or `STATE.md` by hand.
 - A claim's tier is derived from its evidence. Never describe a claim as stronger than its tier.
-- A failed task suspends its evidence until the work is redone (`t open T1` to retry it); it is not a negative result. Close evidence as `stopped` only to give it up.
+- A failed task suspends its evidence until the work is redone (`t open T1` to retry it); it is not a negative result. Close evidence as `stopped` only to give it up; a confirm attempt stopped after its start stays listed under its claims.
 - Confirm-level evidence: fill `## Criteria` in its `design.md`, commit, then `e start`. Changing the criteria afterwards demotes the evidence to explore level.
 - Every confirm-level result lists the files holding its numbers, proof or check output under `## Sources`.
+- List the inputs a result holds for (code, scripts, data) under `## Depends on` in `result.md`. When they change, `brief` shows its claims as stale: rerun in new evidence, or `e refresh E1 "why"` if the change does not matter.
+- If `git merge` stops on `.qcet/events.jsonl`, run `python3 qcet.py merge`; never resolve that file by hand. If it reports items both branches changed, ask the human which side to keep (`--prefer`).
 - Data that suggested a claim cannot be its evidence (`c add --from E1`).
 - Pick the evidence kind honestly: `experiment` (empirical), `computation` (exhaustive; confirms only `--bounded` claims), `proof` (the criteria name the check, e.g. Lean accepting the file with no `sorry` and only standard axioms).
 - Where `.qcet/config.json` asks for review, confirm-level support counts only after `c review`: by a human (`human`), or by another agent than the one that closed the evidence (`other`, both giving `--who`).

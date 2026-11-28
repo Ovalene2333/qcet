@@ -17,8 +17,8 @@ Q question ──< C claim ──< E evidence ──< T task
 | | what it holds | state | who decides |
 | --- | --- | --- | --- |
 | Q | what we want to know or achieve | open / parked | the human |
-| C | a checkable statement | confirmed / contested / running / hint / untested | **derived**, never written |
-| E | one experiment, test, proof or review | open / running / done / stopped; explore or confirm level | its result and the rules |
+| C | a checkable statement | proved / refuted / confirmed / contested / running / hint / untested | **derived**, never written |
+| E | one experiment, computation or Lean proof | open / running / done / stopped; explore or confirm level | its result and the rules |
 | T | a unit of work | open / claimed / done / failed / dropped | whoever does it |
 
 Two rules hold everywhere:
@@ -26,15 +26,36 @@ Two rules hold everywhere:
 1. **Tiers flow up only through evidence.** Finishing tasks never makes a claim stronger.
 2. **A failed task can only stop its evidence.** It never counts as evidence against anything.
 
+### Evidence kinds
+
+| kind | confirm level means | can reach |
+| --- | --- | --- |
+| `experiment` | criteria committed before the run; cases not looked at | confirmed |
+| `computation` | exhaustive check of a `--bounded` claim | confirmed for bounded claims; for unbounded ones a hint (but one counterexample still contests) |
+| `proof` | Lean 4 theorem statement committed before start; at close Lean accepts the file, the statement is verbatim, `#print axioms` shows only `propext`, `Classical.choice`, `Quot.sound` | proved / refuted, after a human `c review` |
+
+The kind belongs to each piece of evidence, not to the project: one question often mixes all three
+(compute, conjecture, test on new cases, prove).
+
 ### Tiers
 
-- **confirmed**: at least one confirm-level verdict *support* for the current wording, and no unexplained confirm-level *against*.
-- **contested**: a confirm-level verdict *against* that has not been explained (`c resolve`) or narrowed away (`c edit`).
+- **proved** / **refuted**: a Lean proof of the claim / of its negation, reviewed by a human as saying what the claim says.
+- **proved, statement unreviewed**: Lean accepted the proof; nobody has yet checked the statement against the wording.
+- **confirmed**: a confirm-level empirical *support* for the current wording, and no unexplained confirm-level *against*.
+- **contested**: an unexplained confirm-level *against* (including an unreviewed refutation), or an inconsistency.
 - **running**: evidence in progress, nothing finished yet.
-- **hint**: only explore-level, demoted or weakened verdicts.
+- **hint**: only explore-level, demoted, weakened or unbounded-computation support.
 - **untested**: nothing.
 
-A claim that relies on (`--uses`) a claim that is not confirmed cannot be confirmed itself.
+Dependencies (`--uses`, `c depend`): an empirically *confirmed* claim cannot rest on claims that are not at least
+confirmed. A Lean-proved claim is not capped: the kernel checked the whole chain it uses. Its proof must declare
+which other claims' theorems it cites (`c depend`), or the close is refused.
+
+Contradictions are errors, not tiers: *proved* together with a confirm-level *against*, or *refuted* together with a
+*support*, means a proof, a refutation or a Lean statement is wrong.
+
+Only the top of the chain needs human eyes: the Lean statement of each registered claim and the definitions it uses.
+Helper lemmas inside a proof are not claims and need no review.
 
 ### Explore and confirm
 
@@ -54,6 +75,9 @@ Weakening is one-way: a confirm-level *support* can always be downgraded to a hi
 - closing while `result.md` is still the template;
 - starting confirm-level evidence whose criteria are empty or not committed;
 - closing confirm-level evidence without a `## Sources` section of existing files;
+- closing a proof whose statement changed, is not verbatim in the Lean file, lacks `#print axioms`, fails to check,
+  depends on `sorryAx` or other non-standard axioms, or cites other claims' theorems without `c depend`;
+- `c review` from a non-interactive shell (agents), unless the human sets `QCET_HUMAN=1`;
 - linking new claims to confirm-level evidence after it started;
 - claiming a task whose dependencies are not done;
 - hand edits to `.qcet/events.jsonl` (sequence gaps) or `STATE.md` (`check` fails, and the git hook blocks the commit).
@@ -85,7 +109,7 @@ evidence/E<n>_<slug>/  design.md, log.md, result.md
 
 ## Status
 
-Version 0.1, tried on one small number-theory pilot. See `docs/DESIGN.md` for decisions and open questions.
+Version 0.2. Version 0.1 was tried on one small number-theory pilot; the Lean path is so far tested only against a stand-in for Lean. See `docs/DESIGN.md` for decisions and open questions.
 
 ## Tests
 

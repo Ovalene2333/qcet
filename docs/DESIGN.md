@@ -20,23 +20,34 @@ left to other tools.
 4. A confirm-level verdict against, not explained, makes a claim *contested* (it is not enough to flag it).
 5. Rewording a claim makes earlier verdicts stop counting until each is accepted or dismissed.
 6. "Fixed in advance" means committed before `e start`; the same agent may write and run the criteria.
-7. Dependencies cap tiers: a claim cannot be stronger than *confirmed* claims it relies on.
+7. Dependencies cap empirical tiers: a *confirmed* claim cannot rely on claims that are not at least confirmed (see 13).
 8. Post-hoc analysis needs no label of its own: inside confirm-level evidence only the pre-registered criteria count;
    anything else is a hint, as is all exploration.
 9. Lowering is one-way: support can be weakened at any time; against can only be resolved with a visible reason.
 10. Small chores need only a task. Open a claim only for results someone will rely on as fact.
+11. Evidence carries a kind (experiment, computation, proof); the paradigm is chosen per evidence, not per project.
+12. Lean proofs: the statement is frozen like criteria; Lean, not the agent, decides completeness (axioms list).
+    The one thing Lean cannot check, whether the statement says what the claim says, is a human review.
+13. Composition: empirical claims are capped by their dependencies; Lean proofs are not (the kernel checked the
+    chain). Human review is needed only at registered claims, not at helper lemmas.
+14. Finitely many cases never confirm an unbounded claim, but one counterexample refutes it.
 
 ## Found by the pilot (number theory, n | 2^n + 1)
 
 - A verdict for older wording that no longer applies needed a way out: added `c dismiss`.
 - A pre-registered held-out test can still be thin: the E6 criteria counted primes already seen, leaving one new case.
   Added `c weaken`. Criteria quality itself (enough new cases) is not checked by the tool.
-- Computation up to 10^6 marks C3-C5 *confirmed*, yet none is proved. In pure mathematics this vocabulary misleads.
+- Computation up to 10^6 marked C3-C5 *confirmed*, yet none is proved. In pure mathematics this vocabulary misleads.
+  0.2 answers with evidence kinds: a computation confirms only bounded claims, and a proof is a separate kind.
 
 ## Open questions
 
-- A math mode where confirm level means proof (or a checked proof), and computation alone tops out at hint?
 - Recording sample ids per run so `check` can verify "cases not looked at" mechanically.
 - Who may change Q and C when several agents work in parallel (v0: any session; the prompt asks to consult the human).
 - Harness adapters beyond the git hook: SessionStart and Stop hooks for Claude Code, Codex and OpenCode.
 - Checking numbers in `result.md` against the source files, not only that the files exist.
+- Conditional proofs: a theorem proved modulo `sorry`-ed registered lemmas is refused today (sorryAx). Representing
+  "proved if C2 holds" would need per-declaration axiom checks.
+- Dependency detection is a text search for other claims' theorem names; it can be fooled by comments and misses
+  uses through notation. Reading Lean's environment would be exact.
+- The Lean path is tested against a stand-in; first real run pending (needs elan, Lean and probably Mathlib).

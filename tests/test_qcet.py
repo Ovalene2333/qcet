@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import qcet  # noqa: E402
@@ -161,7 +162,7 @@ class TestTiers(Base):
         e1 = self.confirm('C1', 'C1=support')
         self.ok('c', 'weaken', 'C1', e1, 'criteria turned out to cover one new case')
         self.assertEqual(self.tier('C1'), 'hint')
-        self.refused('c', 'weaken', 'C1', e1, 'again', contains='only a confirm-level support')
+        self.refused('c', 'weaken', 'C1', e1, 'again', contains='confirm-level support that still counts')
         e2 = self.confirm('C1', 'C1=against')
         self.refused('c', 'weaken', 'C1', e2, 'hide it', contains='only be explained with `c resolve`')
         self.assertEqual(self.tier('C1'), 'contested')
@@ -181,6 +182,190 @@ class TestTiers(Base):
         self.ok('e', 'close', e1, '--status', 'done')
         self.assertIn('does not count', self.ok('c', 'add', 'Q1', 'pattern seen in survey', '--from', e1))
         self.assertEqual(self.tier('C2'), 'untested')
+
+
+FAKE_LEAN = str(Path(__file__).resolve().parent / 'fake_lean.py')
+STMT = 'theorem pow3_dvd (k : Nat) : 3 ^ k ∣ 2 ^ (3 ^ k) + 1'
+BODY = ':= by\n  induction k with\n  | zero => decide\n  | succ k ih => omega\n'
+
+
+class TestProof(Base):
+    def setUp(self):
+        super().setUp()
+        cfg = self.root / '.qcet' / 'config.json'
+        data = json.loads(cfg.read_text(encoding='utf-8'))
+        data['proof_check'] = [sys.executable, FAKE_LEAN, '{file}']
+        cfg.write_text(json.dumps(data), encoding='utf-8')
+        self.git_init()
+        self.ok('q', 'add', 'q')
+        self.ok('c', 'add', 'Q1', 'every power of 3 divides 2^(that power) + 1')
+
+    def start_proof(self, claims='C1', stmt=STMT):
+        eid = self.ok('e', 'new', 'lean', '--kind', 'proof', '--claims', claims).split()[0]
+        design = self.edir(eid) / 'design.md'
+        body = design.read_text(encoding='utf-8').replace('```lean\n```', f'```lean\n{stmt}\n```')
+        design.write_text(body, encoding='utf-8')
+        self.commit()
+        self.ok('e', 'start', eid)
+        return eid
+
+    def write_proof(self, eid, stmt=STMT, body=BODY, extra=''):
+        name = qcet.theorem_name(stmt)
+        lean = self.root / 'Proofs' / f'{eid}.lean'
+        lean.parent.mkdir(exist_ok=True)
+        lean.write_text(f'import Mathlib\n\n{extra}{stmt} {body}\n#print axioms {name}\n', encoding='utf-8')
+        (self.edir(eid) / 'result.md').write_text(f'## Result\nproved\n\n## Sources\n- `Proofs/{eid}.lean`\n',
+                                                 encoding='utf-8')
+
+    def close(self, eid, verdict='C1=support'):
+        return self.run_cli('e', 'close', eid, '--status', 'done', '--verdict', verdict)
+
+    def review(self, cid, eid, outcome='match'):
+        with mock.patch.dict(os.environ, {'QCET_HUMAN': '1'}):
+            return self.ok('c', 'review', cid, eid, outcome, 'statement and Nat definitions checked')
+
+    def test_proof_is_confirm_level(self):
+        eid = self.ok('e', 'new', 'lean', '--kind', 'proof', '--claims', 'C1').split()[0]
+        self.assertEqual(qcet.load(self.root).E[eid]['level'], 'confirm')
+        self.refused('e', 'new', 'lean2', '--kind', 'proof', '--level', 'explore', '--claims', 'C1',
+                     contains='confirm level by nature')
+
+    def test_start_needs_statement(self):
+        eid = self.ok('e', 'new', 'lean', '--kind', 'proof', '--claims', 'C1').split()[0]
+        self.commit()
+        self.refused('e', 'start', eid, contains='Lean theorem header')
+
+    def test_proved_only_after_human_review(self):
+        eid = self.start_proof()
+        self.write_proof(eid)
+        code, out, err = self.close(eid)
+        self.assertEqual(code, 0, err)
+        self.assertIn('Lean accepted `pow3_dvd`', out)
+        self.assertEqual(self.tier('C1'), 'unreviewed')
+        self.assertTrue(any('needs a human' in m for _, m in qcet.check(self.root)))
+        with mock.patch.object(qcet, 'human_at_terminal', return_value=None):
+            self.refused('c', 'review', 'C1', eid, 'match', 'ok', contains='human step')
+        self.review('C1', eid)
+        self.assertEqual(self.tier('C1'), 'proved')
+        self.assertEqual(qcet.check(self.root), [])
+        self.assertEqual(qcet.load(self.root).E[eid]['proof']['axioms'], ['propext', 'Classical.choice', 'Quot.sound'])
+
+    def test_no_axioms_at_all_is_fine(self):
+        eid = self.start_proof()
+        self.write_proof(eid, extra='-- NOAX\n')
+        self.assertEqual(self.close(eid)[0], 0)
+
+    def test_incomplete_or_broken_proofs_refused(self):
+        eid = self.start_proof()
+        for body, expected in ((':= by sorry\n', 'sorryAx'), (':= by native_decide\n', 'Lean.ofReduceBool'),
+                               (':= by ERROR\n', 'Lean check failed')):
+            self.write_proof(eid, body=body)
+            code, _, err = self.close(eid)
+            self.assertNotEqual(code, 0)
+            self.assertIn(expected, err)
+
+    def test_statement_drift_refused(self):
+        eid = self.start_proof()
+        self.write_proof(eid, stmt='theorem pow3_dvd (k : Nat) : 3 ∣ 2 ^ (3 ^ k) + 1')
+        self.assertIn('frozen statement', self.close(eid)[2])
+        self.write_proof(eid)
+        design = self.edir(eid) / 'design.md'
+        design.write_text(design.read_text(encoding='utf-8').replace('3 ^ k ∣', '3 ∣'), encoding='utf-8')
+        self.assertIn('changed after start', self.close(eid)[2])
+
+    def test_print_axioms_required(self):
+        eid = self.start_proof()
+        self.write_proof(eid)
+        lean = self.root / 'Proofs' / f'{eid}.lean'
+        lean.write_text(lean.read_text(encoding='utf-8').replace('#print axioms pow3_dvd', ''), encoding='utf-8')
+        self.assertIn('#print axioms pow3_dvd', self.close(eid)[2])
+
+    def test_proof_needs_a_decisive_verdict(self):
+        eid = self.start_proof()
+        self.write_proof(eid)
+        self.assertIn('settles its statement', self.close(eid, 'C1=none')[2])
+
+    def test_refutation_and_inconsistency(self):
+        neg = 'theorem not_pow3 : ¬ ∀ k : Nat, 3 ^ k ∣ 2 ^ (3 ^ k) + 1'
+        eid = self.start_proof(stmt=neg)
+        self.write_proof(eid, stmt=neg)
+        self.assertEqual(self.close(eid, 'C1=against')[0], 0)
+        self.assertEqual(self.tier('C1'), 'contested')          # unreviewed refutation contests
+        self.review('C1', eid)
+        self.assertEqual(self.tier('C1'), 'refuted')
+        self.refused('c', 'resolve', 'C1', eid, 'x', contains='reviewed refutation')
+        self.confirm('C1', 'C1=support')
+        problems = qcet.check(self.root)
+        self.assertTrue(any(lvl == 'error' and 'inconsistent' in m for lvl, m in problems))
+
+    def test_mismatch_review_does_not_count(self):
+        eid = self.start_proof()
+        self.write_proof(eid)
+        self.close(eid)
+        self.review('C1', eid, 'mismatch')
+        self.assertEqual(self.tier('C1'), 'untested')
+        views, _ = qcet.derive(qcet.load(self.root))
+        self.assertTrue(any('does not say what the claim says' in f for f in views['C1']['flags']))
+
+    def test_used_theorems_of_other_claims_must_be_declared(self):
+        self.ok('c', 'add', 'Q1', 'helper lemma')
+        lemma = 'theorem helper_lemma (a : Nat) : a % 3 = 2 → (a ^ 2 + a + 1) % 3 = 1'
+        e_lemma = self.start_proof(claims='C2', stmt=lemma)
+        self.write_proof(e_lemma, stmt=lemma)
+        self.assertEqual(self.close(e_lemma, 'C2=support')[0], 0)
+        eid = self.start_proof()
+        self.write_proof(eid, body=':= by\n  exact helper_lemma _\n')
+        self.assertIn('c depend', self.close(eid)[2])
+        self.ok('c', 'depend', 'C1', 'C2')
+        self.assertEqual(self.close(eid)[0], 0)
+
+    def test_proof_not_capped_by_dependencies(self):
+        self.ok('c', 'add', 'Q1', 'helper, not yet proved on its own')
+        self.ok('c', 'depend', 'C1', 'C2')
+        eid = self.start_proof()
+        self.write_proof(eid)
+        self.close(eid)
+        self.review('C1', eid)
+        self.assertEqual(self.tier('C1'), 'proved')
+
+    def test_depend_refuses_loops(self):
+        self.ok('c', 'add', 'Q1', 'other')
+        self.ok('c', 'depend', 'C1', 'C2')
+        self.refused('c', 'depend', 'C2', 'C1', contains='loop')
+        self.refused('c', 'depend', 'C1', 'C1', contains='itself')
+
+
+class TestComputation(Base):
+    def setUp(self):
+        super().setUp()
+        self.git_init()
+        self.ok('q', 'add', 'q')
+        self.ok('c', 'add', 'Q1', 'every solution n > 1 is divisible by 3')
+
+    def computation(self, verdict='C1=support'):
+        eid = self.ok('e', 'new', 'comp', '--kind', 'computation', '--level', 'confirm', '--claims', 'C1').split()[0]
+        self.set_criteria(eid)
+        self.commit()
+        self.ok('e', 'start', eid)
+        self.write_result(eid)
+        self.ok('e', 'close', eid, '--status', 'done', '--verdict', verdict)
+        return eid
+
+    def test_unbounded_claim_gets_only_a_hint(self):
+        self.computation()
+        self.assertEqual(self.tier('C1'), 'hint')
+        views, _ = qcet.derive(qcet.load(self.root))
+        self.assertTrue(any('cannot confirm an unbounded claim' in f for f in views['C1']['flags']))
+
+    def test_bounded_claim_is_confirmed(self):
+        eid = self.computation()
+        self.ok('c', 'edit', 'C1', 'every solution 1 < n <= 10^6 is divisible by 3', '--bounded')
+        self.ok('c', 'accept', 'C1', eid)
+        self.assertEqual(self.tier('C1'), 'confirmed')
+
+    def test_counterexample_contests_even_unbounded(self):
+        self.computation('C1=against')
+        self.assertEqual(self.tier('C1'), 'contested')   # one counterexample refutes a universal claim
 
 
 class TestConfirmRules(Base):

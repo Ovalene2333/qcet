@@ -161,7 +161,7 @@ python3 qcet.py e new small_survey
 python3 qcet.py brief
 ```
 
-Run `python3 qcet.py --help` or read the docstring at the top of `qcet.py` for every command. After copying in a
+Run `python3 qcet.py --help` for every command, or `python3 qcet.py <command> --help` for one. After copying in a
 newer `qcet.py`, run `python3 qcet.py agents` to update the block in AGENTS.md.
 
 ## Files in a project
@@ -173,13 +173,14 @@ qcet.py                this tool, copied in
 .qcet/events.jsonl     append-only event stream; the only state, written only by qcet.py
 .qcet/config.json      mode, review, memory limits
 STATE.md               generated overview
-evidence/E<n>_<slug>/  design.md, log.md, result.md
+evidence/E<n>_<slug>/  design.md, result.md, and log.md from the first `e log`
 ```
 
 ## Status
 
 Version 0.4: proofs are checked like tests, review is configurable per evidence kind, a failed task suspends its
-evidence, and memory problems are warnings. Version 0.1 was tried on one small number-theory pilot. See
+evidence, and memory problems are warnings. 0.4.1 adds per-command help and refusals that name the next step,
+after a Lean pilot. Version 0.1 was tried on one small number-theory pilot. See
 `docs/DESIGN.md` for decisions and open questions. Upgrading from 0.3: proofs no longer wait for a human review
 unless the config asks for it (`"review": {"proof": "human"}`), and `proof_check` in the config is no longer read.
 

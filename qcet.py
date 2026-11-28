@@ -64,7 +64,7 @@ import sys
 import time
 from pathlib import Path
 
-__version__ = '0.4.0'
+__version__ = '0.4.1'
 
 STATE_DIR = '.qcet'
 EVENTS = 'events.jsonl'
@@ -157,7 +157,7 @@ AGENTS_RULES = """## Working rules (qcet)
 
 This project records its work with qcet (`python3 qcet.py`): questions (Q) → claims (C) → evidence (E) → tasks (T),
 and keeps what agents learn about working here in `.qcet-memory/` (M). Start every session with
-`python3 qcet.py brief`. `STATE.md` is the generated overview.
+`python3 qcet.py brief`. `STATE.md` is the generated overview; `python3 qcet.py <command> --help` shows the usage.
 
 ### Enforced by the tool (do not work around it)
 
@@ -187,7 +187,7 @@ and keeps what agents learn about working here in `.qcet-memory/` (M). Start eve
 - Do not fabricate or hide results. Report evidence against a claim as readily as evidence for it. Mark what you did not run as NOT RUN.
 - Exploration is free: change cases, measures and direction as often as you like, at explore level.
 - To confirm a claim empirically, test it on cases you have not looked at, against criteria written before the run.
-- Small chores need only a task. Open a claim only for results someone will rely on as fact; helper lemmas are not claims.
+- Tasks are for work someone else picks up or that runs on its own (a long job, a search); evidence you work on yourself needs none, and a small chore needs only a task. Open a claim only for results someone will rely on as fact; helper lemmas are not claims.
 """
 
 TUTORIAL_TEXT = """# How memory works here: an example to read once, then rewrite or delete
@@ -1225,7 +1225,8 @@ def cmd_c(root, st, a):
         append(root, st, {'op': 'c.dismiss', 'id': c['id'], 'e': e['id'], 'reason': reason})
         return f"{e['id']} does not count for {c['id']} v{c['version']}: {reason}"
     if not current:
-        fail(f"{e['id']} was for older wording of {c['id']} and does not count now")
+        fail(f"{e['id']} was for older wording of {c['id']} and does not count now: `c accept {c['id']} {e['id']}` "
+             f"first if it still applies")
     if a.action == 'review':
         reviewer = review_rules(root)[e['kind']]
         if v['verdict'] != 'support' or e['level'] != 'confirm' or e['demoted'] or reviewer == 'none':
@@ -1287,33 +1288,36 @@ def cmd_e(root, st, a):
                    criteria=CRITERIA, sources=SOURCES, draft=DRAFT_MARK)
         write(path / 'design.md', DESIGN_TEMPLATE.format(**fmt))
         write(path / 'result.md', RESULT_TEMPLATE.format(**fmt))
-        write(path / 'log.md', LOG_TEMPLATE.format(**fmt))
         append(root, st, {'op': 'e.new', 'id': key, 'slug': slug, 'level': level, 'kind': a.kind, 'claims': claims})
         return f'{key} -> {path.relative_to(root).as_posix()}/' + lessons(root, st, 'e.new', e=st.E[key])
     e = st.get(need(a.args, 'E id'))
     path = edir(root, e)
     if a.action == 'log':
         text = one_line(a.args[1:], 'log line')
+        if not (path / 'log.md').is_file():
+            write(path / 'log.md', LOG_TEMPLATE.format(id=e['id']))
         with open(path / 'log.md', 'a', encoding='utf-8', newline='\n') as fh:
             fh.write(f'- {now()} {text}\n')
         return f"logged to {e['id']}"
     if a.action == 'close':
         return close_evidence(root, st, e, a)
     if e['status'] not in ('open', 'running'):
-        fail(f"{e['id']} is already {e['status']}")
+        fail(f"{e['id']} is already {e['status']}: open new evidence (`e new <slug>`) for more work")
     if a.action == 'link':
         c = st.get(need(a.args[1:], 'C id'))
         if c['id'] in e['claims']:
             fail(f"{e['id']} already serves {c['id']}")
         if e['level'] == 'confirm' and e['status'] == 'running':
-            fail('a started confirm-level evidence cannot take new claims: its criteria did not cover them')
+            fail(f"a started confirm-level evidence cannot take new claims: its criteria did not cover them. Test "
+                 f"{c['id']} in new evidence (`e new <slug> --level confirm --claims {c['id']}`)")
         append(root, st, {'op': 'e.link', 'id': e['id'], 'c': c['id']})
         return f"{e['id']} serves {', '.join(e['claims'])}"
     if a.action == 'promote':
         if e['level'] == 'confirm':
             fail(f"{e['id']} is already confirm level")
         if e['status'] != 'open' or not e['claims']:
-            fail('promote only before start, and only evidence that serves a claim')
+            fail(f"promote only before start, and only evidence that serves a claim (`e link {e['id']} C1` first); "
+                 f"once started, confirm in new evidence (`e new <slug> --level confirm --claims C1`)")
         append(root, st, {'op': 'e.level', 'id': e['id'], 'level': 'confirm'})
         return f"{e['id']} is confirm level: fill ## {CRITERIA}, commit, then `e start {e['id']}`"
     if a.action == 'demote':
@@ -1341,7 +1345,7 @@ def cmd_e(root, st, a):
 
 def close_evidence(root, st, e, a):
     if e['status'] not in ('open', 'running'):
-        fail(f"{e['id']} is already {e['status']}")
+        fail(f"{e['id']} is already {e['status']}: open new evidence (`e new <slug>`) for more work")
     path = edir(root, e)
     if a.status == 'stopped':
         if a.verdict:
@@ -1362,7 +1366,9 @@ def close_evidence(root, st, e, a):
              f"(`t open {failed[0]}`, or a new task and `t drop {failed[0]}`), or close as stopped to give it up")
     unfinished = [t['id'] for t in tasks if t['status'] in ('open', 'claimed')]
     if unfinished:
-        fail(f"tasks {', '.join(unfinished)} serving {e['id']} are not finished")
+        u = unfinished[0]
+        fail(f"tasks {', '.join(unfinished)} serving {e['id']} are not finished: `t done {u}` when the work is done, "
+             f"`t done {u} --fail` if it failed, or `t drop {u} \"why\"` if it is not needed")
     result = path / 'result.md'
     if not result.is_file():
         fail(f'{result} is missing')
@@ -1429,10 +1435,11 @@ def cmd_t(root, st, a):
     t = st.get(need(a.args, 'T id'))
     if a.action == 'claim':
         if t['status'] != 'open':
-            fail(f"{t['id']} is {t['status']}")
+            fail(task_state(t))
         blocked = [d for d in t['deps'] if st.T[d]['status'] != 'done']
         if blocked:
-            fail(f"{t['id']} waits for {', '.join(blocked)}")
+            fail(f"{t['id']} waits for {', '.join(blocked)}: finish {'them' if len(blocked) > 1 else 'it'} first "
+                 f"(`t done {blocked[0]}`)")
         append(root, st, {'op': 't.claim', 'id': t['id'], 'who': a.who})
         return f"{t['id']} claimed" + lessons(root, st, 't.claim', t=t)
     if a.action == 'note':
@@ -1440,7 +1447,7 @@ def cmd_t(root, st, a):
         return f"{t['id']}: {t['note']}"
     if a.action == 'park':
         if t['status'] not in ('open', 'claimed'):
-            fail(f"{t['id']} is {t['status']}")
+            fail(task_state(t))
         append(root, st, {'op': 't.park', 'id': t['id'], 'reason': one_line(a.args[1:], 'reason')})
         return f"{t['id']} parked"
     if a.action == 'open':
@@ -1453,7 +1460,7 @@ def cmd_t(root, st, a):
         return f"{t['id']} open" + (f" to redo; {', '.join(resumed)} resumed" if resumed else '')
     if a.action == 'done':
         if t['status'] not in ('open', 'claimed'):
-            fail(f"{t['id']} is {t['status']}")
+            fail(task_state(t))
         append(root, st, {'op': 't.done', 'id': t['id'], 'ok': not a.fail, 'note': a.note})
         if a.fail:
             held = [k for k in t['serves'] if k.startswith('E') and st.E[k]['status'] in ('open', 'running')]
@@ -1465,10 +1472,22 @@ def cmd_t(root, st, a):
                 + lessons(root, st, 't.done', t=t))
     if a.action == 'drop':
         if t['status'] in ('done', 'dropped'):
-            fail(f"{t['id']} is {t['status']}")
+            fail(task_state(t))
         append(root, st, {'op': 't.drop', 'id': t['id'], 'reason': one_line(a.args[1:], 'reason')})
         return f"{t['id']} dropped"
     fail(f'unknown action t {a.action}')
+
+
+def task_state(t):
+    """Why a task cannot do what was asked, and what to run instead."""
+    k = t['id']
+    hint = {'open': f'`t claim {k}`, or `t done {k}` when the work is finished',
+            'claimed': f"claimed by {t.get('who') or 'someone'}; `t done {k}` (or `--fail`) when the work ends",
+            'parked': f'`t open {k}` first',
+            'failed': f'`t open {k}` to redo it, or `t drop {k} "why"`',
+            'done': 'nothing left to do; `t add` a new task for more work',
+            'dropped': '`t add` a new task if the work is needed after all'}.get(t['status'], 'see `qcet.py brief`')
+    return f"{k} is {t['status']}: {hint}"
 
 
 HOOK = """#!/bin/sh
@@ -1508,25 +1527,34 @@ def one_line(parts, what):
 
 def need(args, what):
     if not args:
-        fail(f'missing {what}')
+        fail(f'missing {what}: `qcet.py <command> --help` shows the usage')
     return args[0]
 
 
+def usage(cmd):
+    """The usage lines for one command, taken from the module docstring so they are written once."""
+    return '\n'.join(line.rstrip() for line in __doc__.splitlines() if re.match(rf'  qcet\.py {cmd}\b', line))
+
+
 def parser():
-    p = argparse.ArgumentParser(prog='qcet.py', description=__doc__.split('\n')[0],
-                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    raw = argparse.RawDescriptionHelpFormatter
+    p = argparse.ArgumentParser(prog='qcet.py', description=__doc__, formatter_class=raw)
     p.add_argument('--version', action='version', version=__version__)
     sub = p.add_subparsers(dest='cmd', required=True)
-    s = sub.add_parser('init')
+
+    def command(name):
+        return sub.add_parser(name, description=usage(name), formatter_class=raw)
+
+    s = command('init')
     s.add_argument('--mode', choices=sorted(MODES), default='research')
-    sub.add_parser('brief')
-    s = sub.add_parser('check')
+    command('brief')
+    s = command('check')
     s.add_argument('--quiet', action='store_true')
-    sub.add_parser('render')
-    s = sub.add_parser('q')
+    command('render')
+    s = command('q')
     s.add_argument('action', choices=['add', 'park', 'open'])
     s.add_argument('args', nargs='*')
-    s = sub.add_parser('c')
+    s = command('c')
     s.add_argument('action', choices=['add', 'edit', 'depend', 'accept', 'dismiss', 'weaken', 'resolve', 'review'])
     s.add_argument('args', nargs='*')
     s.add_argument('--uses')
@@ -1534,7 +1562,7 @@ def parser():
     s.add_argument('--bounded', action='store_true')
     s.add_argument('--unbounded', action='store_true')
     s.add_argument('--who')
-    s = sub.add_parser('e')
+    s = command('e')
     s.add_argument('action', choices=['new', 'link', 'promote', 'demote', 'start', 'log', 'close'])
     s.add_argument('args', nargs='*')
     s.add_argument('--claims')
@@ -1544,7 +1572,7 @@ def parser():
     s.add_argument('--verdict')
     s.add_argument('--reason')
     s.add_argument('--who')
-    s = sub.add_parser('t')
+    s = command('t')
     s.add_argument('action', choices=['add', 'claim', 'note', 'park', 'open', 'done', 'drop', 'ready'])
     s.add_argument('--done-when', dest='done_when')
     s.add_argument('--doc')
@@ -1554,13 +1582,13 @@ def parser():
     s.add_argument('--who')
     s.add_argument('--fail', action='store_true')
     s.add_argument('--note')
-    s = sub.add_parser('m')
+    s = command('m')
     s.add_argument('action', nargs='?', choices=['list', 'show'], default='list')
     s.add_argument('args', nargs='*')
     s.add_argument('--for', dest='target')
     s.add_argument('--full', action='store_true')
-    sub.add_parser('agents')
-    s = sub.add_parser('hooks')
+    command('agents')
+    s = command('hooks')
     s.add_argument('action', choices=['install'])
     s.add_argument('target')
     return p

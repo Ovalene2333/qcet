@@ -3,12 +3,12 @@
 <!-- Must-read for anyone working here: the goal, hard limits, where things are. Keep it short (`qcet.py check`
      warns when it grows long). Lessons, commands and paths go in .qcet-memory/. -->
 
-<!-- qcet:begin 0.4.0: written by qcet.py; `python3 qcet.py agents` rewrites this block, so edit outside it -->
+<!-- qcet:begin 0.4.1: written by qcet.py; `python3 qcet.py agents` rewrites this block, so edit outside it -->
 ## Working rules (qcet)
 
 This project records its work with qcet (`python3 qcet.py`): questions (Q) → claims (C) → evidence (E) → tasks (T),
 and keeps what agents learn about working here in `.qcet-memory/` (M). Start every session with
-`python3 qcet.py brief`. `STATE.md` is the generated overview.
+`python3 qcet.py brief`. `STATE.md` is the generated overview; `python3 qcet.py <command> --help` shows the usage.
 
 ### Enforced by the tool (do not work around it)
 
@@ -38,5 +38,5 @@ and keeps what agents learn about working here in `.qcet-memory/` (M). Start eve
 - Do not fabricate or hide results. Report evidence against a claim as readily as evidence for it. Mark what you did not run as NOT RUN.
 - Exploration is free: change cases, measures and direction as often as you like, at explore level.
 - To confirm a claim empirically, test it on cases you have not looked at, against criteria written before the run.
-- Small chores need only a task. Open a claim only for results someone will rely on as fact; helper lemmas are not claims.
+- Tasks are for work someone else picks up or that runs on its own (a long job, a search); evidence you work on yourself needs none, and a small chore needs only a task. Open a claim only for results someone will rely on as fact; helper lemmas are not claims.
 <!-- qcet:end -->

@@ -157,6 +157,25 @@ to see, and closing it late corrupts nothing.
 - On Windows, a waiting command that read the lock file kept its holder from deleting it (WinError 32), so the lock
   stayed behind and every other command waited out its 120 s. Waiting now only stats the file, and release retries.
 
+## Found by the pilot (Lean, Erdős 16 variant, 2026-11-28)
+
+The agent knew the covering-congruence construction beforehand, so the run went straight from criteria to a proof
+(13 minutes, one confirm-level evidence, no dead ends). It tested the straight path only; competing claims,
+evidence against, suspension and piles of explore-level evidence were not exercised.
+
+- Useful: writing the criteria before `e start` showed that C1 named a progression the theorem only asserts exists,
+  so the proof gained a lemma for the named one. The pushed memory entries came up at `e new` and `e start`. The
+  result template drew out a timed-out first attempt that would otherwise have gone unreported.
+- `--help` listed only argument names; the agent read the docstring. 0.4.1: each command's help prints its usage
+  lines from the docstring, so the usage is still written once.
+- A refusal (`e close` with T1 unfinished) did not say what to run. 0.4.1: refusals about task state and
+  ordering name the next command.
+- One proof meant a claim, an evidence, a task and three files; T1 and E1 were the same work. 0.4.1: the rules say
+  tasks are for work someone else picks up or that runs on its own, and `log.md` is created on the first `e log`.
+- Checking that the statement matches, that there is no `sorry` and that only standard axioms are used was done by
+  hand. That belongs in the project's check script (the pilot's `tools/lean_check.py` now reports all three), not in
+  qcet (12).
+
 ## Open questions
 
 - Recording sample ids per run so `check` can verify "cases not looked at" mechanically.

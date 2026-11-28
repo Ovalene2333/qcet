@@ -460,7 +460,26 @@ class TestCloseRules(Base):
     def test_unfinished_task_blocks(self):
         self.ok('t', 'add', 'run it', '--serves', self.eid)
         self.write_result(self.eid)
-        self.refused('e', 'close', self.eid, '--status', 'done', '--verdict', 'C1=support', contains='not finished')
+        self.refused('e', 'close', self.eid, '--status', 'done', '--verdict', 'C1=support', contains='`t done T1`')
+
+    def test_log_file_appears_on_first_log(self):
+        log = self.edir(self.eid) / 'log.md'
+        self.assertFalse(log.exists())
+        self.ok('e', 'log', self.eid, 'tried the small case')
+        self.assertIn('tried the small case', log.read_text(encoding='utf-8'))
+
+
+class TestHelp(Base):
+    def test_command_help_shows_the_usage_lines(self):
+        code, out, _ = self.run_cli('e', '--help')
+        self.assertEqual(code, 0)
+        self.assertIn('qcet.py e close E1 --status stopped --reason', out)
+        self.assertNotIn('qcet.py t add', out)
+
+    def test_refusal_names_the_next_step(self):
+        self.ok('t', 'add', 'chore')
+        self.ok('t', 'done', 'T1', '--fail')
+        self.refused('t', 'claim', 'T1', contains='`t open T1`')
 
 
 class TestTasks(Base):

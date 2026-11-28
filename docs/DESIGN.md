@@ -42,6 +42,16 @@ left to other tools.
 - Computation up to 10^6 marked C3-C5 *confirmed*, yet none is proved. In pure mathematics this vocabulary misleads.
   0.2 answers with evidence kinds: a computation confirms only bounded claims, and a proof is a separate kind.
 
+## Found by the scenario walk-through (tests/test_scenarios.py)
+
+- 50 commands started at once on Linux corrupted the event stream (6 of 50 landed, seq clash, project stuck). Fixed:
+  every state-changing command holds `.qcet/lock`.
+- `mode` was read from the init event while `config.json` also held it; editing the config did nothing. The vocabulary
+  now comes from the config only.
+- Appending `## Criteria` to a template that already has one left the first, empty section in force. Two sections of
+  the same name are now refused.
+- Parking a task needed a status (`t park` / `t open`), as traceroute's `defer` did.
+
 ## Open questions
 
 - Recording sample ids per run so `check` can verify "cases not looked at" mechanically.
@@ -53,3 +63,10 @@ left to other tools.
 - Dependency detection is a text search for other claims' theorem names; it can be fooled by comments and misses
   uses through notation. Reading Lean's environment would be exact.
 - The Lean path is tested against a stand-in; first real run pending (needs elan, Lean and probably Mathlib).
+- `computation` also fits declared literature searches and whole-codebase audits ("no endpoint skips the auth check").
+  A name like `exhaustive` would say what it means: the whole declared scope was checked.
+- Claims about a codebase go stale when the code changes; evidence could record the commit it looked at.
+- A proof checked on a remote server: `proof_check` can be an ssh command, but it needs a path relative to the
+  project (a `{rel}` placeholder) and the same checkout on both sides.
+- A proof check holds the lock while Lean runs (up to `proof_timeout`); other commands wait at most two minutes.
+- Agents on separate git branches each append to `events.jsonl`; merging two branches will conflict.

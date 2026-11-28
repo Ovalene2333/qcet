@@ -67,6 +67,18 @@ evidence count as explore level. Data that suggested a claim cannot be its evide
 Weakening is one-way: a confirm-level *support* can always be downgraded to a hint (`c weaken`), but a verdict
 *against* can only be explained in the open (`c resolve`), never hidden.
 
+## Typical projects
+
+`tests/test_scenarios.py` walks through each of these end to end; read it as worked examples.
+
+| project | E (what counts as evidence) | T (the work) |
+| --- | --- | --- |
+| math | derivation and computation at explore level; computation confirms only `--bounded` claims; a Lean proof proves | run Lean locally or on a server |
+| ML / CS experiments | experiment design, criteria committed before the run | get GPUs and compute; a crashed job stops the evidence, it is not a negative result |
+| bug fix (`--mode dev`) | reproduce, then a regression test that fails before and passes after | the fix itself |
+| "nobody has done X" | a declared search, as a bounded claim ("in these venues, before this date") | the searching and reading |
+| setup, chores, reviews | none needed | a task with `--done-when` and, if it needs a page, `--doc` linking an ordinary document |
+
 ## What the tool refuses
 
 - closing evidence as done while a task serving it failed (close it as `stopped` instead);
@@ -80,6 +92,8 @@ Weakening is one-way: a confirm-level *support* can always be downgraded to a hi
 - `c review` from a non-interactive shell (agents), unless the human sets `QCET_HUMAN=1`;
 - linking new claims to confirm-level evidence after it started;
 - claiming a task whose dependencies are not done;
+- two commands writing at once: a lock in `.qcet/` serialises them (found by the many-agents scenario);
+- a design with two `## Criteria` (or `## Statement`) sections;
 - hand edits to `.qcet/events.jsonl` (sequence gaps) or `STATE.md` (`check` fails, and the git hook blocks the commit).
 
 ## Quick start

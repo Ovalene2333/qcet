@@ -184,18 +184,37 @@ suspended evidence, support awaiting review, stale inputs.
 
 ## Quick start
 
+qcet is one file with no dependencies (Python 3.8+, standard library only). Each project keeps its own copy, so every
+agent, harness and CI job runs the same version without installing anything.
+
+Into one project:
+
 ```sh
-cp path/to/qcet.py .            # standard library only, Python 3.8+
+curl -fsSLO https://github.com/Ovalene2333/qcet/releases/latest/download/qcet.py
 python3 qcet.py init            # writes AGENTS.md and .qcet-memory/; --mode dev for engineering vocabulary
-                                # Claude Code: put "@AGENTS.md" in CLAUDE.md
 python3 qcet.py hooks install git
+```
+
+Into many projects, from one installed copy:
+
+```sh
+pipx install git+https://github.com/Ovalene2333/qcet     # or: uv tool install git+https://github.com/Ovalene2333/qcet
+qcet install path/to/project    # copies qcet.py in, runs init, adds the git hook
+qcet install path/to/project    # later, after `pipx upgrade qcet`: upgrades the copy and the rules in AGENTS.md
+```
+
+Any copy can do the same: `python3 qcet.py install ../other-project`. `install` never replaces a newer copy, and
+never touches a project's records. Claude Code reads CLAUDE.md, not AGENTS.md: put a line `@AGENTS.md` in it.
+
+Then, in the project:
+
+```sh
 python3 qcet.py q add "For which n does n divide 2^n + 1?"
 python3 qcet.py e new small_survey
 python3 qcet.py brief
 ```
 
-Run `python3 qcet.py --help` for every command, or `python3 qcet.py <command> --help` for one. After copying in a
-newer `qcet.py`, run `python3 qcet.py agents` to update the block in AGENTS.md.
+Run `python3 qcet.py --help` for every command, or `python3 qcet.py <command> --help` for one.
 
 ## Files in a project
 
@@ -223,6 +242,8 @@ after a Lean pilot. Version 0.1 was tried on one small number-theory pilot. See
 unless the config asks for it (`"review": {"proof": "human"}`), and `proof_check` in the config is no longer read.
 
 ## Tests
+
+CI runs these on Linux, macOS and Windows, with Python 3.8 and 3.13.
 
 ```sh
 python3 -m unittest discover -s tests               # test_long.py: brief limits, staleness, merging branches

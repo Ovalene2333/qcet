@@ -125,6 +125,12 @@ same way, and needs no service, key or package beyond Python's standard library.
 28. No harness adapters (SessionStart or Stop hooks). Agents follow AGENTS.md well enough in practice, so "start
     every session with `brief`" stays a rule in the generated block. The git hook stays: it guards the commit, not
     the session.
+29. Distribution: each project keeps its own copy of `qcet.py`, so every agent, harness and CI job runs the version
+    the project's records were written with, and nothing needs installing. `install <folder>` copies the running
+    file into a project and runs `init`, or upgrades an existing one (the copy and the AGENTS.md block, never the
+    records), and refuses to replace a newer copy. `pyproject.toml` is optional: it lets one installed copy
+    (`pipx install git+...`) serve many projects. Found while adding it: the git hook ran `check` at the top of the
+    work tree, so a project in a subfolder of a repository was never checked; the hook now changes into it first.
 
 ## Closed construction and open research (2026-11-28)
 

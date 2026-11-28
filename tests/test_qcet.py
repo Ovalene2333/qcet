@@ -589,5 +589,50 @@ class TestIntegrity(Base):
         self.assertNotEqual(r.returncode, 0)
 
 
+class TestInstall(Base):
+    def setUp(self):
+        super().setUp()
+        other = tempfile.TemporaryDirectory()
+        self.addCleanup(other.cleanup)
+        self.target = Path(other.name).resolve()
+
+    def test_install_sets_up_a_new_project(self):
+        out = self.ok('install', str(self.target), '--mode', 'dev')
+        self.assertIn(f'copied qcet {qcet.__version__}', out)
+        self.assertEqual((self.target / 'qcet.py').read_bytes(), Path(qcet.__file__).read_bytes())
+        self.assertEqual(qcet.config(self.target)['mode'], 'dev')
+        self.assertIn('qcet:begin', (self.target / 'AGENTS.md').read_text(encoding='utf-8'))
+        self.assertIn('`@AGENTS.md`', out)
+
+    def test_install_upgrades_an_older_copy_and_its_rules(self):
+        self.ok('install', str(self.target))
+        copy, agents = self.target / 'qcet.py', self.target / 'AGENTS.md'
+        copy.write_text(f"__version__ = '0.4.1'\n", encoding='utf-8')
+        agents.write_text(agents.read_text(encoding='utf-8').replace(f'qcet:begin {qcet.__version__}',
+                                                                     'qcet:begin 0.4.1'), encoding='utf-8')
+        out = self.ok('install', str(self.target))
+        self.assertIn('(was 0.4.1)', out)
+        self.assertIn('updated the qcet block', out)
+        self.assertEqual(copy.read_bytes(), Path(qcet.__file__).read_bytes())
+        self.assertEqual(len(qcet.load(self.target).Q), 0)        # the project's records are untouched
+
+    def test_install_refuses_to_downgrade(self):
+        (self.target / 'qcet.py').write_text("__version__ = '9.0'\n", encoding='utf-8')
+        self.refused('install', str(self.target), contains='newer than this copy')
+
+    def test_the_hook_checks_a_project_in_a_subfolder(self):
+        subprocess.run(GIT + ['init', '-q'], cwd=self.target, check=True, capture_output=True)
+        project = self.target / 'sub'
+        project.mkdir()
+        self.assertIn('installed', self.ok('install', str(project)))
+        subprocess.run(GIT + ['add', '-A'], cwd=self.target, check=True, capture_output=True)
+        subprocess.run(GIT + ['commit', '-q', '-m', 'ok'], cwd=self.target, check=True, capture_output=True)
+        (project / 'STATE.md').write_text('edited', encoding='utf-8')
+        subprocess.run(GIT + ['add', '-A'], cwd=self.target, check=True, capture_output=True)
+        r = subprocess.run(GIT + ['commit', '-q', '-m', 'bad'], cwd=self.target, capture_output=True, text=True)
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn('STATE.md is stale', r.stderr)
+
+
 if __name__ == '__main__':
     unittest.main()

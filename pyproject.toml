@@ -1,0 +1,34 @@
+# Optional: qcet is one standard-library file and runs as a copy in each project. This lets you keep one installed
+# copy that `qcet install <folder>` puts into projects:  pipx install git+https://github.com/Ovalene2333/qcet
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "qcet"
+dynamic = ["version"]
+description = "Keep agent-run work honest: questions, claims, evidence and tasks in one standard-library CLI, for any agent harness"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.8"
+authors = [{ name = "Ovalene2333" }]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Operating System :: OS Independent",
+    "Environment :: Console",
+]
+
+[project.urls]
+Homepage = "https://github.com/Ovalene2333/qcet"
+
+[project.scripts]
+qcet = "qcet:main"
+
+[tool.hatch.version]
+path = "qcet.py"
+
+[tool.hatch.build.targets.wheel]
+only-include = ["qcet.py"]
+
+[tool.hatch.build.targets.sdist]
+include = ["qcet.py", "README.md", "LICENSE", "docs", "templates", "tests"]

@@ -18,6 +18,7 @@ A project can require a review before confirm-level support counts (`review` in 
 
 Usage (from anywhere inside the project):
   qcet.py init [--mode research|dev]
+  qcet.py install [folder] [--mode research|dev]   copy this file into a project and set it up there; also upgrades
   qcet.py brief                           what to read first in a session
   qcet.py check [--quiet]                 consistency check, exit 1 on errors (the git hook runs it)
   qcet.py render                          rewrite the generated STATE.md
@@ -1685,7 +1686,7 @@ def cmd_merge(root, a):
 # ---------- commands ----------
 
 def cmd_init(root, a):
-    root = Path(os.getcwd()).resolve()
+    root = Path(root or os.getcwd()).resolve()
     if (root / STATE_DIR / EVENTS).exists():
         fail(f'{root} is already a qcet project')
     if (root / AGENTS).is_file():
@@ -2076,30 +2077,75 @@ def task_state(t):
 
 HOOK = """#!/bin/sh
 # installed by qcet.py: refuse commits while the qcet check reports errors
+cd "$(git rev-parse --show-toplevel)/{root}" || exit 1
 PY=$(command -v python3 || command -v python)
 exec "$PY" "{script}" check --quiet
 """
 
 
-def cmd_hooks(root, a):
+def cmd_hooks(root, a, script=None):
     if a.target != 'git':
         fail('only `hooks install git` exists in this version')
     r = git(root, 'rev-parse', '--git-path', 'hooks')
-    if r.returncode != 0:
+    top = git(root, 'rev-parse', '--show-toplevel')
+    if r.returncode != 0 or top.returncode != 0:
         fail('not a git repository')
     hooks = (root / r.stdout.strip()).resolve()
     hooks.mkdir(parents=True, exist_ok=True)
     hook = hooks / 'pre-commit'
     if hook.exists() and 'qcet.py' not in read(hook):
         fail(f'{hook} exists and is not ours; add `python3 qcet.py check --quiet` to it by hand')
-    script = Path(__file__).resolve()
+    script = Path(script or __file__).resolve()
     try:
         script = script.relative_to(root)
     except ValueError:
         pass
-    write(hook, HOOK.format(script=script.as_posix()))
+    # git runs hooks at the top of the work tree; the project may be a folder below it
+    where = Path(os.path.relpath(root, Path(top.stdout.strip()).resolve())).as_posix()
+    write(hook, HOOK.format(root=where, script=script.as_posix()))
     os.chmod(hook, 0o755)
     return f'installed {hook}'
+
+
+def version_key(v):
+    try:
+        return tuple(int(x) for x in v.split('.'))
+    except ValueError:
+        return (0,)
+
+
+def cmd_install(a):
+    """Copy this qcet.py into a project and set it up there: `init` in a new project; in an existing one, the copy
+    and the qcet block in AGENTS.md are upgraded. Adds the git hook where the project is in git."""
+    target = Path(a.folder).resolve()
+    if not target.is_dir():
+        fail(f'{a.folder} is not a folder')
+    src, dst = Path(__file__).resolve(), target / 'qcet.py'
+    out = []
+    if dst.exists() and dst.samefile(src):
+        pass
+    else:
+        old = None
+        if dst.exists():
+            m = re.search(r"^__version__ = '([^']+)'", read(dst), re.M)
+            old = m.group(1) if m else 'an unknown version'
+            if m and version_key(old) > version_key(__version__):
+                fail(f'{dst} is qcet {old}, newer than this copy ({__version__}): install from the newer one')
+        dst.write_bytes(src.read_bytes())
+        out.append(f'copied qcet {__version__} to {dst}' + (f' (was {old})' if old else ''))
+    if (target / STATE_DIR / EVENTS).is_file():
+        out.append(cmd_agents(target))
+    else:
+        out.append(cmd_init(target, a))
+    if git(target, 'rev-parse', '--is-inside-work-tree').returncode == 0:
+        try:
+            out.append(cmd_hooks(target, argparse.Namespace(target='git'), script=dst))
+        except QcetError as exc:
+            out.append(f'git hook not installed: {exc}')
+    claude = target / 'CLAUDE.md'
+    if not (claude.is_file() and '@AGENTS.md' in read(claude)):
+        out.append('Claude Code reads CLAUDE.md, not AGENTS.md: put a line `@AGENTS.md` in CLAUDE.md')
+    return '\n'.join(out)
 
 
 def one_line(parts, what):
@@ -2130,6 +2176,9 @@ def parser():
         return sub.add_parser(name, description=usage(name), formatter_class=raw)
 
     s = command('init')
+    s.add_argument('--mode', choices=sorted(MODES), default='research')
+    s = command('install')
+    s.add_argument('folder', nargs='?', default='.')
     s.add_argument('--mode', choices=sorted(MODES), default='research')
     command('brief')
     s = command('check')
@@ -2198,6 +2247,9 @@ def main(argv=None):
     try:
         if a.cmd == 'init':
             print(cmd_init(None, a))
+            return 0
+        if a.cmd == 'install':
+            print(cmd_install(a))
             return 0
         root = find_root()
         if a.cmd == 'brief':

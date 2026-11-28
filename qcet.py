@@ -39,10 +39,17 @@ Usage (from anywhere inside the project):
   qcet.py e close E1 --status stopped --reason "why"
   qcet.py t add "text" [--serves E1,C2] [--deps T1] [--done-when "..."] [--doc path]
   qcet.py t claim T1 [--who name] | t note T1 "..." | t park T1 "why" | t open T1 | t done T1 [--fail] [--note "..."] | t drop T1 "why" | t ready
+  qcet.py m [list]                        memory files, what they are for, which sections are pushed when
+  qcet.py m show <moment> [--for E3|T2] [--full]   what that moment prints (with --for: filtered as it would be)
+  qcet.py agents                          write or update the qcet block in AGENTS.md (and seed .qcet-memory/)
   qcet.py hooks install git
 
+Memory (M): .qcet-memory/*.md, hand-edited notes on how to work here. A section whose heading ends with
+`<!-- when: <moments> | if: <words> -->` is pushed: the commands at those moments print its entry titles.
+Moments: brief, e.new, e.start, t.claim, fail, e.close, t.done.
+
 State lives in .qcet/events.jsonl (append-only, written only by this tool); STATE.md is generated.
-.qcet/config.json sets the mode and the Lean check command. Python 3.8+, standard library only.
+.qcet/config.json sets the mode, the Lean check command and the memory limits. Python 3.8+, standard library only.
 """
 from __future__ import annotations
 
@@ -57,7 +64,7 @@ import sys
 import time
 from pathlib import Path
 
-__version__ = '0.2.0'
+__version__ = '0.3.0'
 
 STATE_DIR = '.qcet'
 EVENTS = 'events.jsonl'
@@ -86,6 +93,10 @@ DEFAULT_CONFIG = {
     'proof_cwd': '.',
     'proof_timeout': 1800,
     'allowed_axioms': ['propext', 'Classical.choice', 'Quot.sound'],
+    'memory_max_entries': 12,     # per pushed section
+    'memory_max_chars': 500,      # per entry, title included
+    'memory_max_title': 80,       # titles are what the commands print
+    'agents_max_lines': 60,       # non-blank lines of AGENTS.md outside the qcet block
 }
 VERDICTS = ('support', 'against', 'none')
 LEVELS = ('explore', 'confirm')
@@ -143,6 +154,102 @@ LOG_TEMPLATE = '# {id} log\n\n'
 
 GITATTRIBUTES = '# qcet state files keep LF line endings on every platform\n.qcet/** text eol=lf\nSTATE.md text eol=lf\n'
 GITIGNORE = '# qcet: held only while a command runs\n.qcet/lock\n'
+
+# ---------- AGENTS.md and memory (M) ----------
+
+AGENTS = 'AGENTS.md'
+MEMORY = '.qcet-memory'
+TUTORIAL = 'qcet-tutorial.md'
+MOMENTS = ('brief', 'e.new', 'e.start', 't.claim', 'fail', 'e.close', 't.done')
+RECENT_HOURS = 48
+BLOCK_BEGIN = '<!-- qcet:begin'
+BLOCK_END = '<!-- qcet:end -->'
+BLOCK = re.compile(r'^<!-- qcet:begin (\d+(?:\.\d+)*).*?-->[ \t]*\n(.*?)^<!-- qcet:end -->[ \t]*(?:\n|\Z)', re.M | re.S)
+
+AGENTS_HEAD = """# {name}
+
+<!-- Must-read for anyone working here: the goal, hard limits, where things are. Keep it short (`qcet.py check`
+     warns when it grows long). Lessons, commands and paths go in .qcet-memory/. -->
+
+"""
+
+AGENTS_RULES = """## Working rules (qcet)
+
+This project records its work with qcet (`python3 qcet.py`): questions (Q) → claims (C) → evidence (E) → tasks (T),
+and keeps what agents learn about working here in `.qcet-memory/` (M). Start every session with
+`python3 qcet.py brief`. `STATE.md` is the generated overview.
+
+### Enforced by the tool (do not work around it)
+
+- Change project state only through `qcet.py`; never edit `.qcet/` or `STATE.md` by hand.
+- A claim's tier is derived from its evidence. Never describe a claim as stronger than its tier.
+- A failed task stops its evidence (`--status stopped`); it is not a negative result.
+- Confirm-level evidence: fill `## Criteria` (for a proof: the Lean `## Statement`) in its `design.md`, commit, then `e start`. Changing it afterwards demotes an experiment and blocks a proof.
+- Every confirm-level result lists the files holding its numbers or proof under `## Sources`.
+- Data that suggested a claim cannot be its evidence (`c add --from E1`).
+- Pick the evidence kind honestly: `experiment` (empirical), `computation` (exhaustive; confirms only `--bounded` claims), `proof` (Lean 4, checked at close, no `sorry`, standard axioms only).
+
+### Memory
+
+- Knowledge about working here (pitfalls, commands, paths, machines, conventions) goes in `.qcet-memory/`, one topic per file with its purpose on the first line. Not in your harness's private memory, which other agents cannot read: keep that to how to work with this person and where files are.
+- Commands print the titles of entries meant for that moment; read the ones that apply (`python3 qcet.py m show <moment> --for <id> --full`). Search with `rg <word> .qcet-memory`: a plain `rg` skips hidden directories.
+- When something goes wrong in a way others would hit, add an entry at once, under a section pushed at that moment, with its source. Format: `python3 qcet.py m`.
+
+### Human only
+
+- `c review`: whether a Lean statement says what the claim says, including the definitions it uses. Agents never run it and never set `QCET_HUMAN`.
+- Adding or parking questions, irreversible actions, large compute: ask first.
+- Changing what a rule in AGENTS.md means. Typos, broken links and memory files you may fix yourself.
+
+### Not checkable by the tool (your responsibility)
+
+- Do not fabricate or hide results. Report evidence against a claim as readily as evidence for it. Mark what you did not run as NOT RUN.
+- Exploration is free: change cases, measures and direction as often as you like, at explore level.
+- To confirm a claim empirically, test it on cases you have not looked at, against criteria written before the run.
+- Small chores need only a task. Open a claim only for results someone will rely on as fact; Lean helper lemmas are not claims.
+"""
+
+TUTORIAL_TEXT = """# How memory works here: an example to read once, then rewrite or delete
+
+`.qcet-memory/` holds what agents learn about working in this project: pitfalls, commands, paths, machines,
+conventions. Use one file per topic, named as you like, with its purpose on the first line (`qcet.py brief` lists
+it). Search with `rg <word> .qcet-memory`.
+
+## How a section gets pushed
+
+A heading that ends with a `when` comment is pushed, e.g. `## Before training <!-- when: e.start t.claim | if: GPU -->`:
+
+- `when` lists the moments: `brief` (session start), `e.new` (designing evidence), `e.start` and `t.claim`
+  (about to run or work), `fail` (a task failed or evidence was stopped), `e.close` and `t.done` (wrapping up).
+  `e.close:experiment` limits a moment to one evidence kind.
+- `if` (optional) prints the section only when one of its words appears in the evidence or task at hand.
+- At those moments the command prints the entry titles; `qcet.py m show <moment> --for <id> --full` prints the text.
+
+In a pushed section every bullet is one entry on one line: `- **a title that reads on its own**: what happens,
+the fix, source`. The source is a task or evidence id, a date, a path or a link. `qcet.py check` keeps pushed
+sections short (limits in `.qcet/config.json`); when one is full, merge similar entries or delete those a tool
+now handles. Git keeps the old text. Sections without `when` are ordinary notes, read when needed.
+
+## Before starting a confirm run <!-- when: e.start:experiment e.start:computation -->
+
+- **Count the cases in the criteria that nobody has looked at yet**: criteria that reuse cases seen while exploring leave few real tests; in the qcet pilot only one of the held-out cases was new. Source: qcet docs/DESIGN.md, "Found by the pilot".
+
+## Writing up an experiment <!-- when: e.close:experiment -->
+
+- **Report every confirm attempt for this claim, stopped ones included**: a claim confirmed on the third try reads like one that passed at once; say in the result which attempts were stopped after their numbers were seen, and why. Source: qcet docs/DESIGN.md, open questions.
+"""
+
+MEMORY_RULES = """Format: a section is pushed when its heading ends with `<!-- when: <moments> | if: <words> -->`.
+Moments: brief, e.new, e.start, t.claim, fail, e.close, t.done; `e.new:proof` limits one to an evidence kind.
+`if` (optional) needs one of the words in the evidence or task at hand. In a pushed section every bullet is one
+entry on one line: `- **title**: what happens, the fix, source` (a T/E id, a date, a path or a link)."""
+
+HEADING = re.compile(r'^(#{1,6})[ \t]+(.*?)[ \t]*$')
+WHEN = re.compile(r'<!--[ \t]*when:(.*?)-->')
+ENTRY = re.compile(r'^- \*\*(.+?)\*\*')
+BULLET = re.compile(r'^[ \t]*(?:[-*+]|\d+\.)[ \t]')
+SOURCE = re.compile(r'\b[TE]\d+\b|\b\d{4}-\d{2}-\d{2}\b|https?://|\S/\S|\bsource\b|出处|来源', re.I)
+ID = re.compile(r'\b([TE]\d+)\b')
 
 
 class QcetError(Exception):
@@ -407,22 +514,33 @@ def locked(root):
             os.write(fd, str(os.getpid()).encode())
             os.close(fd)
             break
-        except FileExistsError:
+        except (FileExistsError, PermissionError):   # Windows: PermissionError while a deletion is pending
+            # Only stat while waiting: on Windows a file another process has open cannot be deleted, so reading
+            # the lock here would keep its holder from releasing it.
             try:
                 if time.time() - path.stat().st_mtime > LOCK_STALE:
                     path.unlink()
                     continue
-                holder = read(path).strip()
-            except (FileNotFoundError, OSError):
-                continue
+            except OSError:
+                pass             # released or being released just now: try again after the pause
             if time.time() - start > LOCK_WAIT:
+                try:
+                    holder = read(path).strip()
+                except OSError:
+                    holder = ''
                 fail(f'another qcet command (pid {holder or "?"}) is still running; if none is, delete {path}')
             time.sleep(0.05)
     try:
         yield
     finally:
-        with contextlib.suppress(FileNotFoundError):
-            path.unlink()
+        for _ in range(500):     # Windows: another process may have the file open for an instant
+            try:
+                path.unlink()
+                break
+            except FileNotFoundError:
+                break
+            except PermissionError:
+                time.sleep(0.01)
 
 
 def config(root):
@@ -654,6 +772,8 @@ def check(root, st=None):
     for cid, eid, stmt in awaiting_review(st):
         problems.append(('warn', f'{cid} needs a human to check that {eid} proves what it says: `{stmt}` '
                                  f'(`c review {cid} {eid} match|mismatch "notes"`)'))
+    problems += agents_problems(root)
+    problems += memory_problems(root, st)
     view = root / VIEW
     if not view.is_file() or read(view) != render(st, root):
         problems.append(('error', f'{VIEW} is stale or edited by hand: run `qcet.py render`'))
@@ -683,6 +803,17 @@ def brief(root):
     ready = ready_tasks(st)
     if ready:
         out.append('Ready tasks: ' + '; '.join(f"{t['id']} {t['text']}" for t in ready))
+    docs, _ = memory(root)
+    if docs:
+        out.append(f'Memory ({MEMORY}/; search with `rg <word> {MEMORY}`):')
+        out += [f"  {d['file']} — {d['purpose'] or '(no purpose line)'}" for d in docs]
+    push = lessons(root, st, 'brief', note_problems=False)    # the check below lists them
+    if push:
+        out.append(push.lstrip('\n'))
+    changes = recent_changes(root)
+    if changes:
+        out.append(f'Changed in the last {RECENT_HOURS} h, rules and memory (go by the files as they are now):')
+        out += [f'  {line}' for line in changes]
     problems = check(root, st)
     out.append('Check: ' + ('ok' if not problems else f'{len(problems)} item(s)'))
     out += [f'  {lvl}: {msg}' for lvl, msg in problems]
@@ -692,6 +823,325 @@ def brief(root):
 def ready_tasks(st):
     return [t for t in st.T.values() if t['status'] == 'open'
             and all(st.T[d]['status'] == 'done' for d in t['deps'])]
+
+
+# ---------- AGENTS.md block ----------
+
+def agents_block():
+    return (f'{BLOCK_BEGIN} {__version__}: written by qcet.py; `python3 qcet.py agents` rewrites this block, '
+            f'so edit outside it -->\n{AGENTS_RULES}{BLOCK_END}\n')
+
+
+def agents_text(name):
+    """What `init` writes when the project has no AGENTS.md yet."""
+    return AGENTS_HEAD.format(name=name) + agents_block()
+
+
+def agents_blocks(text):
+    blocks = list(BLOCK.finditer(text))
+    if len(blocks) > 1 or text.count(BLOCK_BEGIN) != len(blocks):
+        fail(f'{AGENTS} must hold exactly one qcet block, from a `{BLOCK_BEGIN}` line to a `{BLOCK_END}` line: '
+             f'fix it by hand, then run `qcet.py agents`')
+    return blocks
+
+
+def write_agents(root):
+    """Create AGENTS.md, add the qcet block to it, or bring the block up to date; say which."""
+    path = root / AGENTS
+    if not path.is_file():
+        write(path, agents_text(root.name))
+        return f'wrote {AGENTS}'
+    text = read(path).replace('\r\n', '\n')
+    blocks = agents_blocks(text)
+    if not blocks:
+        sep = '' if not text else '\n' if text.endswith('\n') else '\n\n'
+        write(path, text + sep + agents_block())
+        return f'added the qcet block at the end of {AGENTS}'
+    m = blocks[0]
+    new = text[:m.start()] + agents_block() + text[m.end():]
+    if new == text:
+        return f'{AGENTS} is up to date'
+    write(path, new)
+    return f'updated the qcet block in {AGENTS} (it was from qcet {m.group(1)})'
+
+
+def agents_problems(root):
+    path = root / AGENTS
+    if not path.is_file():
+        return [('warn', f'no {AGENTS}: `qcet.py agents` writes one with the rules agents need')]
+    text = read(path).replace('\r\n', '\n')
+    try:
+        blocks = agents_blocks(text)
+    except QcetError as exc:
+        return [('error', str(exc))]
+    out = []
+    outside = text
+    if not blocks:
+        out.append(('warn', f'{AGENTS} has no qcet block: `qcet.py agents` adds the rules agents need'))
+    else:
+        m = blocks[0]
+        if m.group(1) != __version__:
+            out.append(('warn', f'the qcet block in {AGENTS} is from qcet {m.group(1)}: `qcet.py agents` updates it'))
+        elif m.group(0).rstrip('\n') + '\n' != agents_block():
+            out.append(('warn', f'the qcet block in {AGENTS} was edited by hand, and `qcet.py agents` would undo that: '
+                                f'put project text outside the block'))
+        outside = text[:m.start()] + text[m.end():]
+    limit = config(root)['agents_max_lines']
+    n = sum(1 for line in outside.splitlines() if line.strip())
+    if n > limit:
+        out.append(('warn', f'{AGENTS} has {n} non-blank lines outside the qcet block (limit {limit}): keep the '
+                            f'must-read short and move lessons, commands and paths to {MEMORY}/'))
+    return out
+
+
+# ---------- memory (M) ----------
+
+def parse_when(spec):
+    """`e.start t.claim:proof | if: GPU CUDA` -> ([(moment, kind or None)], [words], [problems])."""
+    parts = [p.strip() for p in spec.split('|')]
+    moments, words, problems = [], [], []
+    for tok in re.split(r'[\s,]+', parts[0]):
+        if not tok:
+            continue
+        moment, _, kind = tok.partition(':')
+        if moment not in MOMENTS:
+            problems.append(f"unknown moment {moment!r} (moments: {', '.join(MOMENTS)})")
+        elif kind and kind not in KINDS:
+            problems.append(f"unknown evidence kind in {tok!r} (kinds: {', '.join(KINDS)})")
+        elif kind and moment == 'brief':
+            problems.append('`brief` takes no evidence kind')
+        else:
+            moments.append((moment, kind or None))
+    for p in parts[1:]:
+        if p.startswith('if:'):
+            words += [w for w in re.split(r'[\s,]+', p[3:]) if w]
+        else:
+            problems.append(f'{p!r}: write `when: <moments> | if: <words>`')
+    if not moments and not problems:
+        problems.append('`when:` names no moment')
+    return moments, words, problems
+
+
+def memory(root):
+    """Memory files: [{file, purpose, sections}] where sections are the pushed ones; and format problems."""
+    base = root / MEMORY
+    docs, problems = [], []
+    if not base.is_dir():
+        return docs, problems
+    for path in sorted(base.rglob('*.md')):
+        rel = path.relative_to(root).as_posix()
+        try:
+            lines = read(path).splitlines()
+        except (OSError, UnicodeDecodeError) as exc:
+            problems.append(('error', f'{rel}: cannot be read as UTF-8 text ({exc})'))
+            continue
+        first = next((line for line in lines if line.strip()), '')
+        doc = {'file': path.relative_to(base).as_posix(), 'sections': [],
+               'purpose': re.sub(r'<!--.*?-->', '', first.lstrip('#')).strip()}
+        docs.append(doc)
+        if not doc['purpose']:
+            problems.append(('warn', f'{rel}: say on the first line what the file is for'))
+        stack, fence, last_entry = [], False, -1     # stack: (heading level, pushed section or None)
+        for n, line in enumerate(lines, 1):
+            if line.lstrip().startswith(('```', '~~~')):
+                fence = not fence
+                continue
+            h = None if fence else HEADING.match(line)
+            if h:
+                level = len(h.group(1))
+                while stack and stack[-1][0] >= level:
+                    stack.pop()
+                sec = None
+                w = WHEN.search(h.group(2))
+                if w:
+                    moments, words, errs = parse_when(w.group(1))
+                    problems += [('error', f'{rel}:{n}: {e}') for e in errs]
+                    sec = {'file': doc['file'], 'title': WHEN.sub('', h.group(2)).strip(), 'line': n,
+                           'moments': moments, 'words': words, 'entries': []}
+                    doc['sections'].append(sec)
+                stack.append((level, sec))
+                continue
+            sec = next((s for _, s in reversed(stack) if s), None)
+            if fence or sec is None or not line.strip() or line.lstrip().startswith('<!--'):
+                continue
+            if ENTRY.match(line):
+                sec['entries'].append({'title': ENTRY.match(line).group(1).strip(), 'text': line.strip(), 'line': n})
+                last_entry = n
+            elif BULLET.match(line):
+                problems.append(('error', f'{rel}:{n}: in a pushed section every bullet is an entry on one line: '
+                                          f'`- **title**: what happens, the fix, source`'))
+            elif last_entry == n - 1:
+                problems.append(('error', f'{rel}:{n}: an entry is one line: join this to the line above'))
+                last_entry = n
+    return docs, problems
+
+
+def memory_problems(root, st):
+    docs, problems = memory(root)
+    cfg = config(root)
+    for doc in docs:
+        for sec in doc['sections']:
+            where = f"{MEMORY}/{doc['file']}"
+            if len(sec['entries']) > cfg['memory_max_entries']:
+                problems.append(('error', f"{where}:{sec['line']}: \"{sec['title']}\" has {len(sec['entries'])} "
+                                          f"entries (limit {cfg['memory_max_entries']}): merge similar ones or "
+                                          f"delete those a tool now handles; git keeps the old text"))
+            for x in sec['entries']:
+                at = f"{where}:{x['line']}"
+                if len(x['text']) > cfg['memory_max_chars']:
+                    problems.append(('error', f"{at}: entry is {len(x['text'])} characters (limit "
+                                              f"{cfg['memory_max_chars']}): keep the story in its source"))
+                if len(x['title']) > cfg['memory_max_title']:
+                    problems.append(('error', f"{at}: title is {len(x['title'])} characters (limit "
+                                              f"{cfg['memory_max_title']}): the title is what commands print"))
+                if not SOURCE.search(x['text'][len(x['title']) + 6:]):
+                    problems.append(('error', f'{at}: give the source (a task or evidence id, a date, a path or a link)'))
+                unknown = sorted({k for k in ID.findall(x['text']) if k not in st.table(k)})
+                if unknown:
+                    problems.append(('warn', f"{at}: {', '.join(unknown)} not found in this project"))
+    return problems
+
+
+def context(root, st, e=None, t=None):
+    """Text the `if` words are looked for in (casefolded), and the evidence kinds in play."""
+    parts, kinds, evidence = [], set(), [e] if e else []
+    if t:
+        parts += [t['text'], t.get('done_when') or '', t.get('note') or '']
+        if t.get('doc') and (root / t['doc']).is_file():
+            parts.append(read(root / t['doc']))
+        for k in t['serves']:
+            x = st.get(k)
+            if k.startswith('E'):
+                evidence.append(x)
+            else:
+                parts.append(x['text'])
+    for x in evidence:
+        kinds.add(x['kind'])
+        parts.append(x['slug'])
+        design = edir(root, x) / 'design.md'
+        if design.is_file():
+            parts.append(read(design))
+        parts += [st.C[c]['text'] for c in x['claims']]
+    return '\n'.join(parts).casefold(), kinds
+
+
+def brief_context(root, st):
+    parts = [q['text'] for q in st.Q.values() if q['status'] == 'open']
+    parts += [context(root, st, e=e)[0] for e in st.E.values() if e['status'] in ('open', 'running')]
+    parts += [context(root, st, t=t)[0] for t in st.T.values() if t['status'] in ('open', 'claimed')]
+    return '\n'.join(parts).casefold()
+
+
+def pushed(root, st, moment, e=None, t=None, everything=False):
+    """Sections pushed at `moment`; filtered by evidence kind and `if` words unless `everything`."""
+    docs, problems = memory(root)
+    if everything:
+        text, kinds = '', set()
+    elif moment == 'brief':
+        text, kinds = brief_context(root, st), set()
+    else:
+        text, kinds = context(root, st, e, t)
+    out = []
+    for doc in docs:
+        for sec in doc['sections']:
+            hits = [k for m, k in sec['moments'] if m == moment]
+            if not sec['entries'] or not hits:
+                continue
+            if not everything and not (any(k is None or k in kinds for k in hits)
+                                       and (not sec['words'] or any(w.casefold() in text for w in sec['words']))):
+                continue
+            out.append(sec)
+    return out, problems
+
+
+def describe_when(sec):
+    when = ' '.join(m + (f':{k}' if k else '') for m, k in sec['moments'])
+    return f"when: {when}" + (f" | if: {' '.join(sec['words'])}" if sec['words'] else '')
+
+
+def lessons(root, st, moment, e=None, t=None, note_problems=True):
+    """Memory titles appended to a command's output at a moment. Reading memory never fails the command."""
+    try:
+        secs, problems = pushed(root, st, moment, e, t)
+    except (OSError, UnicodeDecodeError) as exc:
+        return f'\nmemory: could not read {MEMORY}/ ({exc})'
+    out = []
+    ref = (e or t or {}).get('id')
+    if secs:
+        out.append(f"memory for {moment} (titles; `qcet.py m show {moment}{f' --for {ref}' if ref else ''} --full` "
+                   f"prints the entries):")
+        for sec in secs:
+            out.append(f"  {sec['file']} › {sec['title']}")
+            out += [f"    - {x['title']}" for x in sec['entries']]
+    if note_problems and any(level == 'error' for level, _ in problems):
+        out.append(f'memory: {MEMORY}/ has format problems; `qcet.py check` lists them')
+    return '\n' + '\n'.join(out) if out else ''
+
+
+FAIL_HINT = (f'If others would hit this, add an entry to {MEMORY}/ under a section pushed where it would have helped '
+             f'(say `when: t.claim | if: <word>`), with source {{id}}.')
+
+
+def recent_changes(root, hours=RECENT_HOURS):
+    """Commits of the last `hours` that touched AGENTS.md or memory, and uncommitted changes to them."""
+    try:
+        log = git(root, 'log', f'--since={hours} hours ago', '--date=format:%Y-%m-%d %H:%M', '--format=%ad %h %s',
+                  '--', AGENTS, MEMORY)
+        status = git(root, 'status', '--porcelain', '--untracked-files=all', '--', AGENTS, MEMORY)
+    except OSError:
+        return []
+    lines = [line for line in log.stdout.splitlines() if line.strip()] if log.returncode == 0 else []
+    dirty = [line[3:] for line in status.stdout.splitlines() if line.strip()] if status.returncode == 0 else []
+    if dirty:
+        lines.append('not committed: ' + ', '.join(dirty))
+    return lines
+
+
+def cmd_agents(root):
+    done = [write_agents(root)]
+    if not (root / MEMORY).exists():
+        (root / MEMORY).mkdir()
+        write(root / MEMORY / TUTORIAL, TUTORIAL_TEXT)
+        done.append(f'created {MEMORY}/{TUTORIAL}')
+    return '; '.join(done)
+
+
+def cmd_m(root, st, a):
+    if a.action == 'list':
+        if not (root / MEMORY).is_dir():
+            return f'no {MEMORY}/ yet: `qcet.py agents` creates it with an example'
+        docs, problems = memory(root)
+        out = [f'{MEMORY}/ (search with `rg <word> {MEMORY}`):']
+        for d in docs:
+            out.append(f"  {d['file']} — {d['purpose'] or '(no purpose line)'}")
+            out += [f"    pushed: {s['title']} ({len(s['entries'])} entr{'y' if len(s['entries']) == 1 else 'ies'}; "
+                    f"{describe_when(s)})" for s in d['sections']]
+        out += ['', MEMORY_RULES]
+        if problems:
+            out.append(f'{len(problems)} problem(s): `qcet.py check` lists them')
+        return '\n'.join(out)
+    moment = need(a.args, 'moment')
+    if moment not in MOMENTS:
+        fail(f"unknown moment {moment!r} (moments: {', '.join(MOMENTS)})")
+    e = t = None
+    if a.target:
+        if moment == 'brief':
+            fail('brief is about the whole project: drop --for')
+        x = st.get(a.target)
+        if a.target.startswith('E'):
+            e = x
+        elif a.target.startswith('T'):
+            t = x
+        else:
+            fail('--for takes an evidence or task id (E3, T2)')
+    secs, _ = pushed(root, st, moment, e, t, everything=not a.target)
+    if not secs:
+        return f'nothing is pushed at {moment}' + (f' for {a.target}' if a.target else '')
+    out = []
+    for s in secs:
+        out.append(f"{s['file']} › {s['title']}" + ('' if a.target else f'  ({describe_when(s)})'))
+        out += [f"  {x['text'] if a.full else '- ' + x['title']}" for x in s['entries']]
+    return '\n'.join(out)
 
 
 # ---------- git and Lean ----------
@@ -780,6 +1230,8 @@ def cmd_init(root, a):
     root = Path(os.getcwd()).resolve()
     if (root / STATE_DIR / EVENTS).exists():
         fail(f'{root} is already a qcet project')
+    if (root / AGENTS).is_file():
+        agents_blocks(read(root / AGENTS).replace('\r\n', '\n'))    # refuse before creating anything
     (root / STATE_DIR).mkdir(exist_ok=True)
     (root / EVIDENCE).mkdir(exist_ok=True)
     write(root / STATE_DIR / CONFIG, json.dumps({**DEFAULT_CONFIG, 'mode': a.mode}, indent=2) + '\n')
@@ -794,7 +1246,8 @@ def cmd_init(root, a):
         write(ignore, have + ('' if not have or have.endswith('\n') else '\n') + GITIGNORE)
     st = State()
     append(root, st, {'op': 'init', 'mode': a.mode, 'version': __version__})
-    return f'initialised {root} (mode {a.mode}); next: put AGENTS.md in place and `qcet.py q add`'
+    return (f'initialised {root} (mode {a.mode}); {cmd_agents(root)}. Next: write the must-read part of {AGENTS} '
+            f'(outside the qcet block), then `qcet.py q add`')
 
 
 def append(root, st, ev):
@@ -933,7 +1386,7 @@ def cmd_e(root, st, a):
         write(path / 'result.md', RESULT_TEMPLATE.format(**fmt))
         write(path / 'log.md', LOG_TEMPLATE.format(**fmt))
         append(root, st, {'op': 'e.new', 'id': key, 'slug': slug, 'level': level, 'kind': a.kind, 'claims': claims})
-        return f'{key} -> {path.relative_to(root).as_posix()}/'
+        return f'{key} -> {path.relative_to(root).as_posix()}/' + lessons(root, st, 'e.new', e=st.E[key])
     e = st.get(need(a.args, 'E id'))
     path = edir(root, e)
     if a.action == 'log':
@@ -986,7 +1439,7 @@ def cmd_e(root, st, a):
             ev['criteria'] = frozen
         append(root, st, ev)
         return f"{e['id']} running" + (f" with {'statement' if e['kind'] == 'proof' else 'criteria'} fixed at "
-                                       f"{ev['commit'][:10]}" if 'commit' in ev else '')
+                                       f"{ev['commit'][:10]}" if 'commit' in ev else '') + lessons(root, st, 'e.start', e=e)
     fail(f'unknown action e {a.action}')
 
 
@@ -1000,7 +1453,8 @@ def close_evidence(root, st, e, a):
         if not a.reason:
             fail('--status stopped needs --reason')
         append(root, st, {'op': 'e.close', 'id': e['id'], 'status': 'stopped', 'reason': a.reason})
-        return f"{e['id']} stopped (not evidence for or against anything)"
+        return (f"{e['id']} stopped (not evidence for or against anything)" + lessons(root, st, 'fail', e=e)
+                + '\n' + FAIL_HINT.format(id=e['id']))
     if a.status != 'done':
         fail('--status done or --status stopped')
     if e['level'] == 'confirm' and e['status'] != 'running':
@@ -1051,7 +1505,8 @@ def close_evidence(root, st, e, a):
             ev['demoted'] = 'criteria changed after start'
             note = f' — CRITERIA CHANGED AFTER START, so {e["id"]} counts as explore level'
     append(root, st, ev)
-    return f"{e['id']} done: {', '.join(f'{k}={v}' for k, v in verdicts.items()) or 'no claims'}{note}"
+    return (f"{e['id']} done: {', '.join(f'{k}={v}' for k, v in verdicts.items()) or 'no claims'}{note}"
+            + lessons(root, st, 'e.close', e=e))
 
 
 def cmd_t(root, st, a):
@@ -1082,7 +1537,7 @@ def cmd_t(root, st, a):
         if blocked:
             fail(f"{t['id']} waits for {', '.join(blocked)}")
         append(root, st, {'op': 't.claim', 'id': t['id'], 'who': a.who})
-        return f"{t['id']} claimed"
+        return f"{t['id']} claimed" + lessons(root, st, 't.claim', t=t)
     if a.action == 'note':
         append(root, st, {'op': 't.note', 'id': t['id'], 'note': one_line(a.args[1:], 'note')})
         return f"{t['id']}: {t['note']}"
@@ -1100,9 +1555,10 @@ def cmd_t(root, st, a):
         if t['status'] not in ('open', 'claimed'):
             fail(f"{t['id']} is {t['status']}")
         append(root, st, {'op': 't.done', 'id': t['id'], 'ok': not a.fail, 'note': a.note})
-        return f"{t['id']} {'failed' if a.fail else 'done'}" + (
-            f" (done when: {t['done_when']})"
-            if t.get('done_when') and not a.fail else '')
+        if a.fail:
+            return f"{t['id']} failed" + lessons(root, st, 'fail', t=t) + '\n' + FAIL_HINT.format(id=t['id'])
+        return (f"{t['id']} done" + (f" (done when: {t['done_when']})" if t.get('done_when') else '')
+                + lessons(root, st, 't.done', t=t))
     if a.action == 'drop':
         if t['status'] in ('done', 'dropped'):
             fail(f"{t['id']} is {t['status']}")
@@ -1192,6 +1648,12 @@ def parser():
     s.add_argument('--who')
     s.add_argument('--fail', action='store_true')
     s.add_argument('--note')
+    s = sub.add_parser('m')
+    s.add_argument('action', nargs='?', choices=['list', 'show'], default='list')
+    s.add_argument('args', nargs='*')
+    s.add_argument('--for', dest='target')
+    s.add_argument('--full', action='store_true')
+    sub.add_parser('agents')
     s = sub.add_parser('hooks')
     s.add_argument('action', choices=['install'])
     s.add_argument('target')
@@ -1232,6 +1694,12 @@ def main(argv=None):
             return 1 if any(lvl == 'error' for lvl, _ in problems) else 0
         if a.cmd == 'hooks':
             print(cmd_hooks(root, a))
+            return 0
+        if a.cmd == 'agents':
+            print(cmd_agents(root))
+            return 0
+        if a.cmd == 'm':
+            print(cmd_m(root, load(root), a))
             return 0
         with locked(root):
             st = load(root)

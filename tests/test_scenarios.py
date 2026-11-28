@@ -5,6 +5,7 @@
   bug fix      dev mode: reproduce, state the cause, confirm with a regression test
   literature   "nobody has done X" is a bounded claim; one found paper contests it
   parking      a task put aside drops out of the ready list
+  memory       a lesson written after one agent's failure reaches the next agent when it applies
   many agents  concurrent commands must not corrupt the event stream
 """
 import subprocess
@@ -101,6 +102,23 @@ class Scenarios(Base):
         self.ok('t', 'open', 'T1')
         self.assertEqual(self.ok('t', 'ready'), 'T1 set up Lean 4 + Mathlib')
 
+    def test_a_lesson_from_one_agent_reaches_the_next(self):
+        self.ok('t', 'add', 'train the baseline on GPU 0')
+        self.ok('t', 'claim', 'T1', '--who', 'agent-a')
+        out = self.ok('t', 'done', 'T1', '--fail', '--note', 'CUDA OOM: an old process of ours held the card')
+        self.assertIn('with source T1', out)                  # the tool asks for the lesson at the failure
+        (self.root / '.qcet-memory' / 'gpu.md').write_text(
+            'GPU use on the shared server\n\n'
+            '## Before using a GPU <!-- when: t.claim e.start | if: GPU CUDA -->\n'
+            '- **Look for an old process of ours on the card first**: an OOM at load time was our own leftover '
+            'job, T1\n', encoding='utf-8')
+        self.assertEqual(qcet.check(self.root), [])
+        self.ok('t', 'add', 'train the baseline on GPU 1, batch 32')
+        out = self.ok('t', 'claim', 'T2', '--who', 'agent-b')
+        self.assertIn('Look for an old process of ours on the card first', out)
+        self.ok('t', 'add', 'write the related-work paragraph')
+        self.assertNotIn('old process', self.ok('t', 'claim', 'T3'))   # not about GPUs: not pushed
+
     def test_duplicate_section_refused(self):
         self.ok('q', 'add', 'q')
         self.ok('c', 'add', 'Q1', 'c')
@@ -115,7 +133,7 @@ class ManyAgents(Base):
     def test_concurrent_commands_keep_the_stream_intact(self):
         def add(i):
             return subprocess.run([sys.executable, SCRIPT, 't', 'add', f'parallel {i}'], cwd=self.root,
-                                  capture_output=True, text=True)
+                                  capture_output=True, encoding='utf-8', errors='replace')
 
         with ThreadPoolExecutor(max_workers=16) as pool:
             runs = list(pool.map(add, range(30)))

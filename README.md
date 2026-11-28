@@ -67,6 +67,39 @@ evidence count as explore level. Data that suggested a claim cannot be its evide
 Weakening is one-way: a confirm-level *support* can always be downgraded to a hint (`c weaken`), but a verdict
 *against* can only be explained in the open (`c resolve`), never hidden.
 
+## Memory (M)
+
+Q/C/E/T record the work; `.qcet-memory/` records how to work here: pitfalls, commands, paths, machines, conventions.
+It is plain Markdown that people and agents edit by hand, one topic per file with its purpose on the first line. It has
+no tiers: a lesson someone relies on as a result becomes a claim. It lives in the repository, not in a harness's
+private memory, so every agent and every harness reads the same notes.
+
+Tasks vary too much for fixed documents, so qcet fixes only *when* memory is shown. A section opts in on its heading:
+
+```markdown
+## Before using a GPU <!-- when: t.claim e.start | if: GPU CUDA -->
+- **Look for an old process of ours on the card first**: an OOM at load time was our own leftover job, T1
+```
+
+| moment | printed by |
+| --- | --- |
+| `brief` | `brief` (session start) |
+| `e.new` | `e new` |
+| `e.start`, `t.claim` | `e start`, `t claim` |
+| `fail` | `t done --fail`, `e close --status stopped` (which also asks for the lesson) |
+| `e.close`, `t.done` | `e close --status done`, `t done` |
+
+`e.new:proof` limits a moment to one evidence kind; a task counts as the kinds of the evidence it serves. `if` needs
+one of the words in the evidence or task at hand: its text, design, claims and linked document (at `brief`, the open
+work). Commands print entry titles only; `qcet.py m show <moment> --for <id> --full` prints the entries, `qcet.py m`
+lists the files. Pushed sections enter the agent's context, so `check` holds them to one-line entries with a source
+and to limits (12 entries, 500 characters, 80-character titles; set in `.qcet/config.json`). Everything else in the
+folder is free. `brief` also lists the commits of the last 48 hours that touched AGENTS.md or memory.
+
+AGENTS.md holds the project's must-read text and a block that qcet writes (`init`) and upgrades (`qcet.py agents`).
+`check` warns when the block is out of date or edited by hand, and when the must-read grows past 60 non-blank lines.
+`templates/` shows both generated files.
+
 ## Typical projects
 
 `tests/test_scenarios.py` walks through each of these end to end; read it as worked examples.
@@ -94,39 +127,45 @@ Weakening is one-way: a confirm-level *support* can always be downgraded to a hi
 - claiming a task whose dependencies are not done;
 - two commands writing at once: a lock in `.qcet/` serialises them (found by the many-agents scenario);
 - a design with two `## Criteria` (or `## Statement`) sections;
+- a pushed memory section with bullets that are not one-line entries with a bold title and a source, or over its
+  limits, and an unknown moment or evidence kind in a `when` comment (`check` errors, so the hook blocks the commit);
+- `init` where AGENTS.md has a broken qcet block;
 - hand edits to `.qcet/events.jsonl` (sequence gaps) or `STATE.md` (`check` fails, and the git hook blocks the commit).
 
 ## Quick start
 
 ```sh
 cp path/to/qcet.py .            # standard library only, Python 3.8+
-python3 qcet.py init            # --mode dev for engineering vocabulary
-cp path/to/templates/AGENTS.md .   # Claude Code: put "@AGENTS.md" in CLAUDE.md
+python3 qcet.py init            # writes AGENTS.md and .qcet-memory/; --mode dev for engineering vocabulary
+                                # Claude Code: put "@AGENTS.md" in CLAUDE.md
 python3 qcet.py hooks install git
 python3 qcet.py q add "For which n does n divide 2^n + 1?"
 python3 qcet.py e new small_survey
 python3 qcet.py brief
 ```
 
-Run `python3 qcet.py --help` or read the docstring at the top of `qcet.py` for every command.
+Run `python3 qcet.py --help` or read the docstring at the top of `qcet.py` for every command. After copying in a
+newer `qcet.py`, run `python3 qcet.py agents` to update the block in AGENTS.md.
 
 ## Files in a project
 
 ```
-AGENTS.md              rules for agents (template in templates/)
+AGENTS.md              the project's must-read, then the qcet block (generated; see templates/)
+.qcet-memory/          how to work here: hand-edited notes, some sections pushed at moments
 qcet.py                this tool, copied in
 .qcet/events.jsonl     append-only event stream; the only state, written only by qcet.py
-.qcet/config.json      mode
+.qcet/config.json      mode, Lean check, memory limits
 STATE.md               generated overview
 evidence/E<n>_<slug>/  design.md, log.md, result.md
 ```
 
 ## Status
 
-Version 0.2. Version 0.1 was tried on one small number-theory pilot; the Lean path is so far tested only against a stand-in for Lean. See `docs/DESIGN.md` for decisions and open questions.
+Version 0.3 (memory). Version 0.1 was tried on one small number-theory pilot; the Lean path is so far tested only against a stand-in for Lean. See `docs/DESIGN.md` for decisions and open questions.
 
 ## Tests
 
 ```sh
 python3 -m unittest discover -s tests
+QCET_REGEN=1 python3 -m unittest tests.test_memory   # after changing the generated texts: rewrite templates/
 ```

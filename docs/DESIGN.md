@@ -55,7 +55,8 @@ no service, key or package beyond Python's standard library. Everything else sta
     and biased work, not against deliberate cheating: whoever wants to cheat can edit the files.
 16. Memory (M) is knowledge about how to work in this project, kept as hand-edited Markdown in `.qcet-memory/`: not in
     `.qcet/`, which only the CLI changes, and not in a harness's private memory, which other agents cannot read. It
-    has no tiers. A lesson someone relies on as a result becomes a claim; a decision on direction belongs to Q.
+    has no tiers. A lesson someone relies on as a result becomes a claim, and so does a design decision (see 20);
+    choosing which questions to pursue is adding or parking a Q.
 17. qcet fixes where memory is pushed, not which documents exist: tasks vary too much for fixed roles. The push points
     are qcet's own nodes (`brief`, `e.new`, `e.start`, `t.claim`, `fail`, `e.close`, `t.done`). A section opts in
     on its heading line with `<!-- when: <nodes> | if: <words> -->` (`e.new:proof` limits a node to one evidence
@@ -64,6 +65,57 @@ no service, key or package beyond Python's standard library. Everything else sta
     `qcet-tutorial.md`.
 18. AGENTS.md holds the project's must-read text and a block between `qcet:begin` and `qcet:end` that qcet writes and
     upgrades. The rules must sit in AGENTS.md itself: harnesses load that file and do not all follow links.
+19. No paradigm mode. Work runs from closed construction (software with goals and design set by humans) to open
+    research, but projects mix both: research needs setup and tooling, engineering needs spikes. As with evidence
+    kinds (11), the difference is carried by each object, not by a project switch; `--mode` only changes vocabulary.
+20. A decision enters as a human-owned claim about the work. As an order, "use Postgres" has no truth value; as a
+    statement about the work, "the service keeps its data in Postgres" does. The human decides by adding that claim
+    (owner human, see the plan below), and its tier says whether the work keeps to it: from evidence, often
+    exhaustive ("no module imports another database driver"), and at the closed end bound to a commit. Changing the
+    decision is rewording the claim, so earlier verdicts stop counting (5). A decision nothing can check stays
+    untested unless someone reviews it. It is not a Q, which is about what to find out or achieve, a level above.
+    C is never "a candidate design": a candidate is the subject of a claim ("design A keeps p99 under 50 ms at load
+    X"); choosing it adds the decision claim.
+
+## Closed construction and open research (2026-11-28)
+
+What separates the two ends is who owns each layer and when it is frozen, not the Q/C/E/T shape:
+
+| layer | open research | software with goals and design set by humans |
+| --- | --- | --- |
+| Q | a direction from the human, possibly loose | requirements from the human, mostly fixed |
+| C | proposed, reworded and branched by agents | acceptance claims and design decisions, written by the human |
+| E criteria | written by the agent, committed before the run | acceptance tests, written or approved by the human |
+| E run | agent | agent or CI |
+| T | serves evidence | most of the work, serving acceptance evidence |
+
+A spike inside an engineering project is a local return to the research end. The existing rules already map onto the
+closed end: criteria frozen before the run are tests frozen before the implementation (a regression test fails
+before the fix and passes after); a failed task not counting against is a broken CI runner not meaning the feature
+is wrong. Refuting a claim is a normal tier at both ends, not a failure. Only the criteria text is frozen, not the
+test files it names: an agent that loosens a test file after start is not detected, and qcet does not try to (15).
+
+The one structural difference is staleness. A research claim is about the world and does not change when the
+project's code does; "the tests pass" holds for one commit. At the closed end, then, qcet adds only three things to a
+tracker and CI: acceptance criteria are fixed before the run; on a human-owned claim, an agent's verdict can be made
+to count only once a configured reviewer (a human, another agent or CI) accepts it; and acceptance evidence is bound
+to a commit (planned). The project should be described that narrowly, not as covering every kind of work.
+
+Planned, in this order:
+
+1. Claim ownership: `c add --owner human`. Agents may not reword a human-owned claim or change the criteria of its
+   confirm-level evidence; same gate as `c review` (`QCET_HUMAN=1`). Answers the open question of who may change C.
+   Who must accept verdicts on such claims is configurable (`review` in `.qcet/config.json`: nobody, a human,
+   another agent than the one that closed the evidence, or CI); the default stays as now. A claim may link a
+   document with the reasons (`--doc`, as tasks do), which is where a decision's why goes.
+2. Staleness: evidence records the commit it looked at, and a claim about code drops from *confirmed* when files in
+   the evidence's declared scope change after that commit.
+3. Tasks gated on claims: `t add --needs C3` refuses `t claim` until C3 is at least *confirmed*. This is the
+   engineering order (proof of concept, then bulk work, then acceptance) without making tasks serve the concept.
+4. Answered questions: `q add --done-when C2,C3` lets a question close once those claims reach their tier. A budget
+   as a stop rule must be committed before the evidence starts, like criteria, or it becomes optional stopping (see
+   EvidenceTree and the parked item below). "Information gain is near zero" cannot be checked and stays in the
+   prompt.
 
 ## Found by the pilot (number theory, n | 2^n + 1)
 
@@ -87,6 +139,7 @@ no service, key or package beyond Python's standard library. Everything else sta
 
 - Recording sample ids per run so `check` can verify "cases not looked at" mechanically.
 - Who may change Q and C when several agents work in parallel (v0: any session; the prompt asks to consult the human).
+  For C, planned: claim ownership (see Closed construction and open research). Q stays open.
 - Harness adapters beyond the git hook: SessionStart and Stop hooks for Claude Code, Codex and OpenCode.
 - Checking numbers in `result.md` against the source files, not only that the files exist.
 - Conditional proofs: a theorem proved modulo `sorry`-ed registered lemmas is refused today (sorryAx). Representing
@@ -96,7 +149,9 @@ no service, key or package beyond Python's standard library. Everything else sta
 - The Lean path is tested against a stand-in; first real run pending (needs elan, Lean and probably Mathlib).
 - `computation` also fits declared literature searches and whole-codebase audits ("no endpoint skips the auth check").
   A name like `exhaustive` would say what it means: the whole declared scope was checked.
-- Claims about a codebase go stale when the code changes; evidence could record the commit it looked at.
+- Claims about a codebase go stale when the code changes; planned (see Closed construction and open research). Open:
+  how evidence declares its scope (paths, globs), and whether a claim about the world but computed by project code
+  should also go stale.
 - A proof checked on a remote server: `proof_check` can be an ssh command, but it needs a path relative to the
   project (a `{rel}` placeholder) and the same checkout on both sides.
 - A proof check holds the lock while Lean runs (up to `proof_timeout`); other commands wait at most two minutes.

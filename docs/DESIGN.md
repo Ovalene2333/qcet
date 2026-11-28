@@ -51,6 +51,8 @@ no service, key or package beyond Python's standard library. Everything else sta
 13. Composition: empirical claims are capped by their dependencies; Lean proofs are not (the kernel checked the
     chain). Human review is needed only at registered claims, not at helper lemmas.
 14. Finitely many cases never confirm an unbounded claim, but one counterexample refutes it.
+15. Verdicts and acceptance are given by an agent or a human, not computed by the tool. qcet guards against careless
+    and biased work, not against deliberate cheating: whoever wants to cheat can edit the files.
 
 ## Found by the pilot (number theory, n | 2^n + 1)
 
@@ -88,7 +90,10 @@ no service, key or package beyond Python's standard library. Everything else sta
   project (a `{rel}` placeholder) and the same checkout on both sides.
 - A proof check holds the lock while Lean runs (up to `proof_timeout`); other commands wait at most two minutes.
 - Agents on separate git branches each append to `events.jsonl`; merging two branches will conflict.
-- Verdicts for experiments and computations are written by the agent; the tool only checks that the criteria text is
-  unchanged. A check command committed with the criteria and run at close, as `proof_check` is, would remove that.
-- A confirm attempt closed as stopped shows only in the evidence table, not under its claim, so stop-and-retry is
-  invisible where the tier is read. This is the failure EvidenceTree measured.
+- Parked (2026-11-28): a confirm attempt closed as stopped shows only in the evidence table, not under its claim. A
+  claim confirmed on the third try then reads like one that passed at once, and the held-out cases were already seen
+  while fixing. It matters only for noisy measurements near a threshold (seeds, benchmarks, A/B tests, sampled LLM
+  evals) stopped after results were seen; not for Lean, exhaustive computations, regression tests, or stops before
+  any result (OOM, quota). EvidenceTree measured the extreme form (53.98% false support when an automated search
+  discards and retries). Smallest fix if needed: list stopped confirm attempts with their reasons under the claim
+  and count them in `brief`; no tier change.

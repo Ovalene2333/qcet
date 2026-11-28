@@ -6,8 +6,8 @@ Agent harnesses already share AGENTS.md, a shell and git. Open-source agent tool
 commands (PreToolUse guards such as ptuf, AgentLint) or task workflow (Beads, Backlog.md, OpenSpec); research
 workspaces such as OpenResearch freeze runs after the fact. qcet constrains what a result *means*: whether a claim
 may be stated, at what strength, given its evidence. Several 2026 papers work on the same question, each for one kind
-of claim (see Related work). qcet covers experiments, exhaustive computations and Lean proofs in one model, and needs
-no service, key or package beyond Python's standard library. Everything else stays small or is left to other tools.
+of claim (see Related work). qcet covers experiments, exhaustive computations and proofs in one model, checked the
+same way, and needs no service, key or package beyond Python's standard library. Everything else stays small or is left to other tools.
 
 ## Related work (abstracts read 2026-11-28)
 
@@ -40,16 +40,19 @@ no service, key or package beyond Python's standard library. Everything else sta
 4. A confirm-level verdict against, not explained, makes a claim *contested* (it is not enough to flag it).
 5. Rewording a claim makes earlier verdicts stop counting until each is accepted or dismissed.
 6. "Fixed in advance" means committed before `e start`; the same agent may write and run the criteria.
-7. Dependencies cap empirical tiers: a *confirmed* claim cannot rely on claims that are not at least confirmed (see 13).
+7. Dependencies cap tiers: a *confirmed* claim cannot rely on claims that are not confirmed (see 13).
 8. Post-hoc analysis needs no label of its own: inside confirm-level evidence only the pre-registered criteria count;
    anything else is a hint, as is all exploration.
 9. Lowering is one-way: support can be weakened at any time; against can only be resolved with a visible reason.
 10. Small chores need only a task. Open a claim only for results someone will rely on as fact.
 11. Evidence carries a kind (experiment, computation, proof); the paradigm is chosen per evidence, not per project.
-12. Lean proofs: the statement is frozen like criteria; Lean, not the agent, decides completeness (axioms list).
-    The one thing Lean cannot check, whether the statement says what the claim says, is a human review.
-13. Composition: empirical claims are capped by their dependencies; Lean proofs are not (the kernel checked the
-    chain). Human review is needed only at registered claims, not at helper lemmas.
+    Kinds differ in what they can confirm (14), not in how they are checked (12).
+12. A proof is checked like a test (0.4). Its criteria name the check and the output that passes (for Lean: exit
+    code 0 and `#print axioms` listing only standard axioms); the agent runs it and lists the output under Sources.
+    0.2-0.3 ran Lean at close and parsed its output: a second mechanism for what criteria already do, so it went.
+    Whether a formal statement says what the claim says is what review is for (23).
+13. Composition: every kind is capped by its dependencies the same way. Where review is configured, it is needed only
+    at registered claims, not at helper lemmas.
 14. Finitely many cases never confirm an unbounded claim, but one counterexample refutes it.
 15. Verdicts and acceptance are given by an agent or a human, not computed by the tool. qcet guards against careless
     and biased work, not against deliberate cheating: whoever wants to cheat can edit the files.
@@ -76,6 +79,21 @@ no service, key or package beyond Python's standard library. Everything else sta
     untested unless someone reviews it. It is not a Q, which is about what to find out or achieve, a level above.
     C is never "a candidate design": a candidate is the subject of a claim ("design A keeps p99 under 50 ms at load
     X"); choosing it adds the decision claim.
+21. A hard rule (a refusal) sits only at a fork in the work where the wrong branch looks fine to an honest agent,
+    would quietly corrupt a result others rely on, and costs nothing on the right path: criteria fixed after the
+    results, a crash read as a negative result, claims attached after the run, a verdict skipped for an inconvenient
+    claim. Format and bookkeeping get a warning, or a hint at the moment they matter, never a refusal: constraints
+    steer the agent's path, they do not add steps. So memory format is warned about and never blocks a command or a
+    commit, and a pushed section past its limit is cut when printed instead of refused.
+22. A failed task suspends its evidence instead of ending it: the evidence shows as suspended, its criteria stay
+    frozen, and redoing the task (`t open`) resumes it. Closing as done stays refused while a task is failed (a crash
+    is not a result); `stopped` is for giving up. Retrying a crash inside the same evidence also keeps the retry from
+    becoming a new, unseen attempt.
+23. Review is set per evidence kind in `.qcet/config.json` (`"review": {"proof": "human"}`; `none`, `human` or
+    `other`; default `none`). It gates only confirm-level support, since lowering never waits (9). `human` needs an
+    interactive terminal or `QCET_HUMAN=1`; `other` needs `--who` at close and a different `--who` at review.
+    `reject` keeps the support from counting, with the notes shown. It replaces the Lean-only review of 0.3, whose
+    reviews still count.
 
 ## Closed construction and open research (2026-11-28)
 
@@ -97,25 +115,27 @@ test files it names: an agent that loosens a test file after start is not detect
 
 The one structural difference is staleness. A research claim is about the world and does not change when the
 project's code does; "the tests pass" holds for one commit. At the closed end, then, qcet adds only three things to a
-tracker and CI: acceptance criteria are fixed before the run; on a human-owned claim, an agent's verdict can be made
-to count only once a configured reviewer (a human, another agent or CI) accepts it; and acceptance evidence is bound
-to a commit (planned). The project should be described that narrowly, not as covering every kind of work.
+tracker and CI: acceptance criteria are fixed before the run; an agent's verdict can be made to count only once a
+configured reviewer (a human, or another agent such as CI) accepts it (23; per evidence kind now, per human-owned
+claim planned); and acceptance evidence is bound to a commit (planned). The project should be described that narrowly, not as covering every kind of work.
 
 Planned, in this order:
 
 1. Claim ownership: `c add --owner human`. Agents may not reword a human-owned claim or change the criteria of its
    confirm-level evidence; same gate as `c review` (`QCET_HUMAN=1`). Answers the open question of who may change C.
-   Who must accept verdicts on such claims is configurable (`review` in `.qcet/config.json`: nobody, a human,
-   another agent than the one that closed the evidence, or CI); the default stays as now. A claim may link a
+   The review setting (23), per evidence kind today, would then also apply per human-owned claim. A claim may link a
    document with the reasons (`--doc`, as tasks do), which is where a decision's why goes.
-2. Staleness: evidence records the commit it looked at, and a claim about code drops from *confirmed* when files in
-   the evidence's declared scope change after that commit.
-3. Tasks gated on claims: `t add --needs C3` refuses `t claim` until C3 is at least *confirmed*. This is the
-   engineering order (proof of concept, then bulk work, then acceptance) without making tasks serve the concept.
-4. Answered questions: `q add --done-when C2,C3` lets a question close once those claims reach their tier. A budget
-   as a stop rule must be committed before the evidence starts, like criteria, or it becomes optional stopping (see
-   EvidenceTree and the parked item below). "Information gain is near zero" cannot be checked and stays in the
-   prompt.
+2. Staleness, shown and not enforced (21): evidence may declare the files it depends on, its close records the
+   commit, and when those files change the claim shows as stale in `brief` and STATE.md, with no tier drop and no
+   cascade to the claims that use it, until new evidence closes. Declaring is optional. The rule is the same at
+   both ends: a research result computed by a script goes stale when the script changes, so claims need no "about
+   the code" type.
+3. Tasks gated on claims: `t add --needs C3` refuses `t claim` until C3 is *confirmed*. This is the engineering
+   order (proof of concept, then bulk work, then acceptance) without making tasks serve the concept. Opt-in by
+   whoever adds the task.
+
+Dropped (21): `q add --done-when` and committing a budget as a stop rule. Whether a question is answered is plain
+to see, and closing it late corrupts nothing.
 
 ## Found by the pilot (number theory, n | 2^n + 1)
 
@@ -134,6 +154,8 @@ Planned, in this order:
 - Appending `## Criteria` to a template that already has one left the first, empty section in force. Two sections of
   the same name are now refused.
 - Parking a task needed a status (`t park` / `t open`), as traceroute's `defer` did.
+- On Windows, a waiting command that read the lock file kept its holder from deleting it (WinError 32), so the lock
+  stayed behind and every other command waited out its 120 s. Waiting now only stats the file, and release retries.
 
 ## Open questions
 
@@ -142,24 +164,15 @@ Planned, in this order:
   For C, planned: claim ownership (see Closed construction and open research). Q stays open.
 - Harness adapters beyond the git hook: SessionStart and Stop hooks for Claude Code, Codex and OpenCode.
 - Checking numbers in `result.md` against the source files, not only that the files exist.
-- Conditional proofs: a theorem proved modulo `sorry`-ed registered lemmas is refused today (sorryAx). Representing
-  "proved if C2 holds" would need per-declaration axiom checks.
-- Dependency detection is a text search for other claims' theorem names; it can be fooled by comments and misses
-  uses through notation. Reading Lean's environment would be exact.
-- The Lean path is tested against a stand-in; first real run pending (needs elan, Lean and probably Mathlib).
 - `computation` also fits declared literature searches and whole-codebase audits ("no endpoint skips the auth check").
   A name like `exhaustive` would say what it means: the whole declared scope was checked.
-- Claims about a codebase go stale when the code changes; planned (see Closed construction and open research). Open:
-  how evidence declares its scope (paths, globs), and whether a claim about the world but computed by project code
-  should also go stale.
-- A proof checked on a remote server: `proof_check` can be an ssh command, but it needs a path relative to the
-  project (a `{rel}` placeholder) and the same checkout on both sides.
-- A proof check holds the lock while Lean runs (up to `proof_timeout`); other commands wait at most two minutes.
+- Staleness is planned (see Closed construction and open research). Open: how evidence declares its files (paths,
+  globs), and how a stale flag clears without a rerun when the change did not matter.
 - Agents on separate git branches each append to `events.jsonl`; merging two branches will conflict.
 - Parked (2026-11-28): a confirm attempt closed as stopped shows only in the evidence table, not under its claim. A
   claim confirmed on the third try then reads like one that passed at once, and the held-out cases were already seen
   while fixing. It matters only for noisy measurements near a threshold (seeds, benchmarks, A/B tests, sampled LLM
   evals) stopped after results were seen; not for Lean, exhaustive computations, regression tests, or stops before
-  any result (OOM, quota). EvidenceTree measured the extreme form (53.98% false support when an automated search
+  any result (OOM, quota), which since 0.4 suspend the evidence and are redone inside it (22). EvidenceTree measured the extreme form (53.98% false support when an automated search
   discards and retries). Smallest fix if needed: list stopped confirm attempts with their reasons under the claim
   and count them in `brief`; no tier change.

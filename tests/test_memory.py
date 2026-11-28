@@ -112,11 +112,12 @@ class TestMemoryFormat(MemoryBase):
                           f'## B <!-- when: e.new:poem -->\n- **t**: a, {D}\n\n'
                           f'## C <!-- when: brief:proof -->\n- **t**: a, {D}\n\n'
                           f'## E <!-- when: e.new | unless: x -->\n- **t**: a, {D}\n')
-        errors = self.problems('error')
-        self.assertTrue(any("unknown moment 'e.begin'" in m for m in errors), errors)
-        self.assertTrue(any("unknown evidence kind in 'e.new:poem'" in m for m in errors), errors)
-        self.assertTrue(any('`brief` takes no evidence kind' in m for m in errors), errors)
-        self.assertTrue(any('write `when: <moments> | if: <words>`' in m for m in errors), errors)
+        warns = self.problems('warn')
+        self.assertTrue(any("unknown moment 'e.begin'" in m for m in warns), warns)
+        self.assertTrue(any("unknown evidence kind in 'e.new:poem'" in m for m in warns), warns)
+        self.assertTrue(any('`brief` takes no evidence kind' in m for m in warns), warns)
+        self.assertTrue(any('write `when: <moments> | if: <words>`' in m for m in warns), warns)
+        self.assertEqual(self.problems('error'), [])         # notes are never a reason to block a commit
 
     def test_entries_are_one_line_with_a_bold_title_and_a_source(self):
         self.memo('x.md', 'x\n\n'                                  # 1-2
@@ -127,21 +128,28 @@ class TestMemoryFormat(MemoryBase):
                           '  second line\n'                         # 8
                           '- **no source**: nothing to go back to\n'  # 9
                           '  - nested\n')                           # 10
-        errors = self.problems('error')
-        self.assertTrue(any('x.md:6: in a pushed section every bullet' in m for m in errors), errors)
-        self.assertTrue(any('x.md:8: an entry is one line' in m for m in errors), errors)
-        self.assertTrue(any('x.md:9: give the source' in m for m in errors), errors)
-        self.assertTrue(any('x.md:10: in a pushed section every bullet' in m for m in errors), errors)
-        self.assertFalse(any('x.md:4:' in m for m in errors), errors)
+        warns = self.problems('warn')
+        self.assertTrue(any('x.md:6: in a pushed section every bullet' in m for m in warns), warns)
+        self.assertTrue(any('x.md:8: an entry is one line' in m for m in warns), warns)
+        self.assertTrue(any('x.md:9: give the source' in m for m in warns), warns)
+        self.assertTrue(any('x.md:10: in a pushed section every bullet' in m for m in warns), warns)
+        self.assertFalse(any('x.md:4:' in m for m in warns), warns)
+        self.assertEqual(self.problems('error'), [])
 
     def test_limits_keep_pushed_sections_short(self):
         self.limits(memory_max_entries=2, memory_max_chars=60, memory_max_title=10)
         self.memo('x.md', f'x\n\n## A <!-- when: fail -->\n- **a**: x {D}\n- **b**: x {D}\n- **c**: x {D}\n\n'
                           f'## B <!-- when: fail -->\n- **a title that is too long**: x {D}\n- **b**: {"y" * 80} {D}\n')
-        errors = self.problems('error')
-        self.assertTrue(any('"A" has 3 entries (limit 2)' in m for m in errors), errors)
-        self.assertTrue(any('x.md:9: title is 24 characters (limit 10)' in m for m in errors), errors)
-        self.assertTrue(any('characters (limit 60)' in m and 'entry is' in m for m in errors), errors)
+        warns = self.problems('warn')
+        self.assertTrue(any('"A" has 3 entries and only the first 2 are printed' in m for m in warns), warns)
+        self.assertTrue(any('x.md:9: title is 24 characters (limit 10)' in m for m in warns), warns)
+        self.assertTrue(any('characters (limit 60)' in m and 'entry is' in m for m in warns), warns)
+        self.assertEqual(self.problems('error'), [])
+        self.ok('t', 'add', 'x')
+        out = self.ok('t', 'done', 'T1', '--fail')
+        self.assertIn('- b\n    ... and 1 more', out)            # the limit holds where it matters: the output
+        self.assertNotIn('- c', out)
+        self.assertIn('- **c**', self.ok('m', 'show', 'fail', '--full'))
 
     def test_ids_in_sources_must_exist(self):
         self.ok('t', 'add', 'x')
@@ -162,10 +170,17 @@ class TestMemoryFormat(MemoryBase):
         self.memo('empty.md', '\n\n')
         self.assertTrue(any('empty.md: say on the first line' in m for m in self.problems('warn')))
 
-    def test_broken_memory_never_blocks_a_command(self):
-        self.memo('bad.md', 'bad\n\n## A <!-- when: t.claim -->\n- plain bullet\n')
+    def test_broken_memory_never_blocks_a_command_or_a_commit(self):
+        self.git_init()
+        script = Path(qcet.__file__).resolve()
+        (self.root / 'qcet.py').write_text(script.read_text(encoding='utf-8'), encoding='utf-8')
+        self.ok('hooks', 'install', 'git')
+        self.memo('bad.md', 'bad\n\n## A <!-- when: t.claim | sometimes -->\n- plain bullet\n')
         self.ok('t', 'add', 'x')
-        self.assertIn('format problems', self.ok('t', 'claim', 'T1'))
+        self.ok('t', 'claim', 'T1')
+        self.assertTrue(any('bad.md' in m for m in self.problems('warn')))
+        self.assertEqual(self.problems('error'), [])
+        self.commit()                                        # the hook lets it through
 
 
 class TestPush(MemoryBase):

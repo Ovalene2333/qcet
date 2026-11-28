@@ -48,8 +48,15 @@ class Base(unittest.TestCase):
         return err
 
     def tier(self, cid):
-        views, _ = qcet.derive(qcet.load(self.root))
+        views, _ = qcet.derive(qcet.load(self.root), qcet.review_rules(self.root))
         return views[cid]['tier']
+
+    def set_config(self, **kw):
+        cfg = self.root / '.qcet' / 'config.json'
+        data = json.loads(cfg.read_text(encoding='utf-8'))
+        data.update(kw)
+        cfg.write_text(json.dumps(data), encoding='utf-8')
+        self.ok('render')
 
     def edir(self, eid):
         return next((self.root / 'evidence').glob(f'{eid}_*'))
@@ -184,155 +191,136 @@ class TestTiers(Base):
         self.assertEqual(self.tier('C2'), 'untested')
 
 
-FAKE_LEAN = str(Path(__file__).resolve().parent / 'fake_lean.py')
-STMT = 'theorem pow3_dvd (k : Nat) : 3 ^ k ∣ 2 ^ (3 ^ k) + 1'
-BODY = ':= by\n  induction k with\n  | zero => decide\n  | succ k ih => omega\n'
+LEAN_CRITERIA = ('`lake env lean Proofs/Pow3.lean` exits 0 and `#print axioms pow3_dvd` lists only propext, '
+                 'Classical.choice and Quot.sound')
 
 
 class TestProof(Base):
+    """A proof is checked like a test: the criteria name the command, the agent runs it, the output is a source."""
     def setUp(self):
         super().setUp()
-        cfg = self.root / '.qcet' / 'config.json'
-        data = json.loads(cfg.read_text(encoding='utf-8'))
-        data['proof_check'] = [sys.executable, FAKE_LEAN, '{file}']
-        cfg.write_text(json.dumps(data), encoding='utf-8')
         self.git_init()
         self.ok('q', 'add', 'q')
         self.ok('c', 'add', 'Q1', 'every power of 3 divides 2^(that power) + 1')
 
-    def start_proof(self, claims='C1', stmt=STMT):
-        eid = self.ok('e', 'new', 'lean', '--kind', 'proof', '--claims', claims).split()[0]
-        design = self.edir(eid) / 'design.md'
-        body = design.read_text(encoding='utf-8').replace('```lean\n```', f'```lean\n{stmt}\n```')
-        design.write_text(body, encoding='utf-8')
-        self.commit()
-        self.ok('e', 'start', eid)
-        return eid
+    def prove(self, verdict='C1=support', level='confirm', who=None):
+        eid = self.ok('e', 'new', 'lean', '--kind', 'proof', '--level', level, '--claims', 'C1').split()[0]
+        if level == 'confirm':
+            self.set_criteria(eid, LEAN_CRITERIA)
+            self.commit()
+            self.ok('e', 'start', eid)
+        self.write_result(eid, sources=('lean-output.txt',))
+        return eid, self.ok('e', 'close', eid, '--status', 'done', '--verdict', verdict,
+                            *(['--who', who] if who else []))
 
-    def write_proof(self, eid, stmt=STMT, body=BODY, extra=''):
-        name = qcet.theorem_name(stmt)
-        lean = self.root / 'Proofs' / f'{eid}.lean'
-        lean.parent.mkdir(exist_ok=True)
-        lean.write_text(f'import Mathlib\n\n{extra}{stmt} {body}\n#print axioms {name}\n', encoding='utf-8')
-        (self.edir(eid) / 'result.md').write_text(f'## Result\nproved\n\n## Sources\n- `Proofs/{eid}.lean`\n',
-                                                 encoding='utf-8')
-
-    def close(self, eid, verdict='C1=support'):
-        return self.run_cli('e', 'close', eid, '--status', 'done', '--verdict', verdict)
-
-    def review(self, cid, eid, outcome='match'):
-        with mock.patch.dict(os.environ, {'QCET_HUMAN': '1'}):
-            return self.ok('c', 'review', cid, eid, outcome, 'statement and Nat definitions checked')
-
-    def test_proof_is_confirm_level(self):
-        eid = self.ok('e', 'new', 'lean', '--kind', 'proof', '--claims', 'C1').split()[0]
-        self.assertEqual(qcet.load(self.root).E[eid]['level'], 'confirm')
-        self.refused('e', 'new', 'lean2', '--kind', 'proof', '--level', 'explore', '--claims', 'C1',
-                     contains='confirm level by nature')
-
-    def test_start_needs_statement(self):
-        eid = self.ok('e', 'new', 'lean', '--kind', 'proof', '--claims', 'C1').split()[0]
-        self.commit()
-        self.refused('e', 'start', eid, contains='Lean theorem header')
-
-    def test_proved_only_after_human_review(self):
-        eid = self.start_proof()
-        self.write_proof(eid)
-        code, out, err = self.close(eid)
-        self.assertEqual(code, 0, err)
-        self.assertIn('Lean accepted `pow3_dvd`', out)
-        self.assertEqual(self.tier('C1'), 'unreviewed')
-        self.assertTrue(any('needs a human' in m for _, m in qcet.check(self.root)))
-        with mock.patch.object(qcet, 'human_at_terminal', return_value=None):
-            self.refused('c', 'review', 'C1', eid, 'match', 'ok', contains='human step')
-        self.review('C1', eid)
-        self.assertEqual(self.tier('C1'), 'proved')
+    def test_confirm_level_proof_confirms(self):
+        self.prove()
+        self.assertEqual(self.tier('C1'), 'confirmed')
         self.assertEqual(qcet.check(self.root), [])
-        self.assertEqual(qcet.load(self.root).E[eid]['proof']['axioms'], ['propext', 'Classical.choice', 'Quot.sound'])
 
-    def test_no_axioms_at_all_is_fine(self):
-        eid = self.start_proof()
-        self.write_proof(eid, extra='-- NOAX\n')
-        self.assertEqual(self.close(eid)[0], 0)
+    def test_a_proof_sketch_is_explore_level(self):
+        self.prove(level='explore')
+        self.assertEqual(self.tier('C1'), 'hint')
 
-    def test_incomplete_or_broken_proofs_refused(self):
-        eid = self.start_proof()
-        for body, expected in ((':= by sorry\n', 'sorryAx'), (':= by native_decide\n', 'Lean.ofReduceBool'),
-                               (':= by ERROR\n', 'Lean check failed')):
-            self.write_proof(eid, body=body)
-            code, _, err = self.close(eid)
-            self.assertNotEqual(code, 0)
-            self.assertIn(expected, err)
+    def test_a_proof_of_the_negation_contests(self):
+        self.prove('C1=against')
+        self.assertEqual(self.tier('C1'), 'contested')
 
-    def test_statement_drift_refused(self):
-        eid = self.start_proof()
-        self.write_proof(eid, stmt='theorem pow3_dvd (k : Nat) : 3 ∣ 2 ^ (3 ^ k) + 1')
-        self.assertIn('frozen statement', self.close(eid)[2])
-        self.write_proof(eid)
-        design = self.edir(eid) / 'design.md'
-        design.write_text(design.read_text(encoding='utf-8').replace('3 ^ k ∣', '3 ∣'), encoding='utf-8')
-        self.assertIn('changed after start', self.close(eid)[2])
-
-    def test_print_axioms_required(self):
-        eid = self.start_proof()
-        self.write_proof(eid)
-        lean = self.root / 'Proofs' / f'{eid}.lean'
-        lean.write_text(lean.read_text(encoding='utf-8').replace('#print axioms pow3_dvd', ''), encoding='utf-8')
-        self.assertIn('#print axioms pow3_dvd', self.close(eid)[2])
-
-    def test_proof_needs_a_decisive_verdict(self):
-        eid = self.start_proof()
-        self.write_proof(eid)
-        self.assertIn('settles its statement', self.close(eid, 'C1=none')[2])
-
-    def test_refutation_and_inconsistency(self):
-        neg = 'theorem not_pow3 : ¬ ∀ k : Nat, 3 ^ k ∣ 2 ^ (3 ^ k) + 1'
-        eid = self.start_proof(stmt=neg)
-        self.write_proof(eid, stmt=neg)
-        self.assertEqual(self.close(eid, 'C1=against')[0], 0)
-        self.assertEqual(self.tier('C1'), 'contested')          # unreviewed refutation contests
-        self.review('C1', eid)
-        self.assertEqual(self.tier('C1'), 'refuted')
-        self.refused('c', 'resolve', 'C1', eid, 'x', contains='reviewed refutation')
-        self.confirm('C1', 'C1=support')
-        problems = qcet.check(self.root)
-        self.assertTrue(any(lvl == 'error' and 'inconsistent' in m for lvl, m in problems))
-
-    def test_mismatch_review_does_not_count(self):
-        eid = self.start_proof()
-        self.write_proof(eid)
-        self.close(eid)
-        self.review('C1', eid, 'mismatch')
-        self.assertEqual(self.tier('C1'), 'untested')
-        views, _ = qcet.derive(qcet.load(self.root))
-        self.assertTrue(any('does not say what the claim says' in f for f in views['C1']['flags']))
-
-    def test_used_theorems_of_other_claims_must_be_declared(self):
-        self.ok('c', 'add', 'Q1', 'helper lemma')
-        lemma = 'theorem helper_lemma (a : Nat) : a % 3 = 2 → (a ^ 2 + a + 1) % 3 = 1'
-        e_lemma = self.start_proof(claims='C2', stmt=lemma)
-        self.write_proof(e_lemma, stmt=lemma)
-        self.assertEqual(self.close(e_lemma, 'C2=support')[0], 0)
-        eid = self.start_proof()
-        self.write_proof(eid, body=':= by\n  exact helper_lemma _\n')
-        self.assertIn('c depend', self.close(eid)[2])
+    def test_dependencies_cap_a_proof_like_any_claim(self):
+        self.ok('c', 'add', 'Q1', 'helper, not yet confirmed')
         self.ok('c', 'depend', 'C1', 'C2')
-        self.assertEqual(self.close(eid)[0], 0)
-
-    def test_proof_not_capped_by_dependencies(self):
-        self.ok('c', 'add', 'Q1', 'helper, not yet proved on its own')
-        self.ok('c', 'depend', 'C1', 'C2')
-        eid = self.start_proof()
-        self.write_proof(eid)
-        self.close(eid)
-        self.review('C1', eid)
-        self.assertEqual(self.tier('C1'), 'proved')
+        self.prove()
+        self.assertEqual(self.tier('C1'), 'hint')
 
     def test_depend_refuses_loops(self):
         self.ok('c', 'add', 'Q1', 'other')
         self.ok('c', 'depend', 'C1', 'C2')
         self.refused('c', 'depend', 'C2', 'C1', contains='loop')
         self.refused('c', 'depend', 'C1', 'C1', contains='itself')
+
+
+class TestReview(Base):
+    """`review` in the config: which evidence kinds need someone to accept their support before it counts."""
+    def setUp(self):
+        super().setUp()
+        self.git_init()
+        self.ok('q', 'add', 'q')
+        self.ok('c', 'add', 'Q1', 'claim')
+
+    def as_human(self, *args):
+        with mock.patch.dict(os.environ, {'QCET_HUMAN': '1'}):
+            return self.ok(*args)
+
+    def test_no_review_by_default(self):
+        eid = self.confirm('C1', 'C1=support')
+        self.assertEqual(self.tier('C1'), 'confirmed')
+        self.refused('c', 'review', 'C1', eid, 'ok', 'fine', contains='needs no review')
+
+    def test_human_review(self):
+        self.set_config(review={'experiment': 'human'})
+        eid = self.confirm('C1', 'C1=support')
+        self.assertEqual(self.tier('C1'), 'unreviewed')
+        self.assertIn('[confirmed, awaiting review]', self.ok('brief'))
+        self.assertTrue(any('counts once a human reviews it' in m for _, m in qcet.check(self.root)))
+        with mock.patch.object(qcet, 'human_at_terminal', return_value=None):
+            self.refused('c', 'review', 'C1', eid, 'ok', 'x', contains='review.experiment is human')
+        self.as_human('c', 'review', 'C1', eid, 'ok', 'criteria and sources checked')
+        self.assertEqual(self.tier('C1'), 'confirmed')
+        self.assertEqual(qcet.check(self.root), [])
+        with mock.patch.dict(os.environ, {'QCET_HUMAN': '1'}):
+            self.refused('c', 'review', 'C1', eid, 'ok', 'again', contains='already reviewed')
+
+    def test_review_by_another_agent(self):
+        self.set_config(review={'proof': 'other'})
+        eid = self.ok('e', 'new', 'lean', '--kind', 'proof', '--level', 'confirm', '--claims', 'C1').split()[0]
+        self.set_criteria(eid, LEAN_CRITERIA)
+        self.commit()
+        self.ok('e', 'start', eid)
+        self.write_result(eid)
+        self.refused('e', 'close', eid, '--status', 'done', '--verdict', 'C1=support', contains='close with --who')
+        self.assertIn('counts once another agent', self.ok('e', 'close', eid, '--status', 'done',
+                                                           '--verdict', 'C1=support', '--who', 'agent-a'))
+        self.assertEqual(self.tier('C1'), 'unreviewed')
+        self.refused('c', 'review', 'C1', eid, 'ok', 'x', contains='give --who')
+        self.refused('c', 'review', 'C1', eid, 'ok', 'x', '--who', 'agent-a', contains='someone else')
+        self.ok('c', 'review', 'C1', eid, 'ok', 'reran lake, same output', '--who', 'agent-b')
+        self.assertEqual(self.tier('C1'), 'confirmed')
+        self.ok('c', 'add', 'Q1', 'another')
+        self.confirm('C2', 'C2=support')
+        self.assertEqual(self.tier('C2'), 'confirmed')       # experiments need no review in this project
+
+    def test_rejected_review_does_not_count(self):
+        self.set_config(review={'experiment': 'human'})
+        eid = self.confirm('C1', 'C1=support')
+        self.as_human('c', 'review', 'C1', eid, 'reject', 'the sources do not show the held-out split')
+        self.assertEqual(self.tier('C1'), 'untested')
+        views, _ = qcet.derive(qcet.load(self.root), qcet.review_rules(self.root))
+        self.assertIn('review rejected', ' '.join(views['C1']['flags']))
+
+    def test_evidence_against_needs_no_review(self):
+        self.set_config(review={'experiment': 'human'})
+        eid = self.confirm('C1', 'C1=against')
+        self.assertEqual(self.tier('C1'), 'contested')       # lowering never waits for anyone
+        with mock.patch.dict(os.environ, {'QCET_HUMAN': '1'}):
+            self.refused('c', 'review', 'C1', eid, 'ok', 'x', contains='only confirm-level support')
+
+    def test_bad_review_config_is_an_error(self):
+        self.set_config(review={'proof': 'lean', 'poem': 'human'})
+        errors = [m for lvl, m in qcet.check(self.root) if lvl == 'error']
+        self.assertTrue(any("review.proof is 'lean'" in m for m in errors), errors)
+        self.assertTrue(any('review.poem: no such evidence kind' in m for m in errors), errors)
+
+    def test_reviews_written_by_0_3_still_count(self):
+        events = [{'op': 'init', 'mode': 'research'}, {'op': 'q.add', 'id': 'Q1', 'text': 'q'},
+                  {'op': 'c.add', 'id': 'C1', 'q': 'Q1', 'text': 'c'},
+                  {'op': 'e.new', 'id': 'E1', 'slug': 'lean', 'level': 'confirm', 'kind': 'proof', 'claims': ['C1']},
+                  {'op': 'e.start', 'id': 'E1', 'criteria': 'theorem t : True', 'commit': 'abc'},
+                  {'op': 'e.close', 'id': 'E1', 'status': 'done', 'verdicts': {'C1': 'support'},
+                   'proof': {'file': 'P.lean', 'theorem': 't', 'axioms': []}},
+                  {'op': 'c.review', 'id': 'C1', 'e': 'E1', 'match': True, 'notes': 'ok', 'via': 'tty'}]
+        st = qcet.State({**ev, 'seq': n} for n, ev in enumerate(events, 1))
+        views, _ = qcet.derive(st, {'proof': 'human'})
+        self.assertEqual(views['C1']['tier'], 'confirmed')
 
 
 class TestComputation(Base):
@@ -433,6 +421,22 @@ class TestCloseRules(Base):
         self.write_result(self.eid)
         self.refused('e', 'close', self.eid, '--status', 'done', contains='missing: C1')
         self.refused('e', 'close', self.eid, '--status', 'done', '--verdict', 'C1=maybe', contains='use C1=support')
+
+    def test_failed_task_suspends_its_evidence_until_redone(self):
+        self.ok('t', 'add', 'run it', '--serves', self.eid)
+        self.ok('t', 'claim', 'T1', '--who', 'gpu-0')
+        self.assertIn(f'{self.eid} suspended', self.ok('t', 'done', 'T1', '--fail', '--note', 'OOM'))
+        self.assertIn('suspended (T1 failed)', self.ok('brief'))
+        self.assertIn('suspended (T1 failed)', (self.root / 'STATE.md').read_text(encoding='utf-8'))
+        self.assertTrue(any('is suspended' in m for _, m in qcet.check(self.root)))
+        self.assertEqual(self.tier('C1'), 'running')
+        self.assertIn(f'{self.eid} resumed', self.ok('t', 'open', 'T1'))
+        self.ok('t', 'claim', 'T1', '--who', 'gpu-1')
+        self.ok('t', 'done', 'T1')
+        self.write_result(self.eid)
+        self.ok('e', 'close', self.eid, '--status', 'done', '--verdict', 'C1=support')
+        self.assertEqual(qcet.check(self.root), [])
+        self.refused('t', 'open', 'T1', contains='only a parked or a failed task')
 
     def test_failed_task_cannot_become_a_result(self):
         self.ok('t', 'add', 'run it', '--serves', self.eid)

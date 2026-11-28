@@ -15,9 +15,10 @@ A heading that ends with a `when` comment is pushed, e.g. `## Before training <!
 - At those moments the command prints the entry titles; `qcet.py m show <moment> --for <id> --full` prints the text.
 
 In a pushed section every bullet is one entry on one line: `- **a title that reads on its own**: what happens,
-the fix, source`. The source is a task or evidence id, a date, a path or a link. `qcet.py check` keeps pushed
-sections short (limits in `.qcet/config.json`); when one is full, merge similar entries or delete those a tool
-now handles. Git keeps the old text. Sections without `when` are ordinary notes, read when needed.
+the fix, source`. The source is a task or evidence id, a date, a path or a link. `qcet.py check` warns when an
+entry breaks this or a section grows past its limits (in `.qcet/config.json`); commands print only the first
+entries of a long section, so merge similar ones or delete those a tool now handles. Git keeps the old text.
+Sections without `when` are ordinary notes, read when needed.
 
 ## Before starting a confirm run <!-- when: e.start:experiment e.start:computation -->
 

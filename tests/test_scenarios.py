@@ -1,18 +1,21 @@
 """Typical projects walked through end to end. Each test reads as a small story of how qcet is meant to be used.
 
   math         derive and compute at explore level; computation confirms only bounded claims
-  ML           design at E level, run on GPUs at T level; a crashed job stops nothing silently
+  proof        checked like a test: the criteria name the command; this project asks a human to review
+  ML           design at E level, run on GPUs at T level; a crashed job suspends its evidence until redone
   bug fix      dev mode: reproduce, state the cause, confirm with a regression test
   literature   "nobody has done X" is a bounded claim; one found paper contests it
   parking      a task put aside drops out of the ready list
   memory       a lesson written after one agent's failure reaches the next agent when it applies
   many agents  concurrent commands must not corrupt the event stream
 """
+import os
 import subprocess
 import sys
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_qcet import Base, qcet  # noqa: E402
@@ -51,18 +54,34 @@ class Scenarios(Base):
         self.ok('c', 'accept', 'C1', e2)
         self.assertEqual(self.tier('C1'), 'confirmed')       # the bounded statement is what was computed
 
+    def test_a_proof_is_checked_like_a_test(self):
+        self.set_config(review={'proof': 'human'})            # this project wants a human to read each statement
+        self.ok('q', 'add', 'Does 3^k divide 2^(3^k) + 1 for every k?')
+        self.ok('c', 'add', 'Q1', 'for every k >= 0, 3^k divides 2^(3^k) + 1')
+        e1 = self.start_confirm('lean', 'C1', '`lake env lean Pow3.lean` exits 0 and `#print axioms pow3_dvd` lists '
+                                              'only propext, Classical.choice and Quot.sound', kind='proof')
+        self.write_result(e1, sources=('Pow3.lean', 'lean-output.txt'))   # the agent ran Lean and kept the output
+        out = self.ok('e', 'close', e1, '--status', 'done', '--verdict', 'C1=support')
+        self.assertIn('counts once a human runs `c review`', out)
+        self.assertEqual(self.tier('C1'), 'unreviewed')
+        with mock.patch.dict(os.environ, {'QCET_HUMAN': '1'}):
+            self.ok('c', 'review', 'C1', e1, 'ok', 'the Lean statement says what C1 says; Nat, no casts')
+        self.assertEqual(self.tier('C1'), 'confirmed')
+
     def test_ml_with_a_crashed_job(self):
         self.ok('q', 'add', 'Does warmup help?')
         self.ok('c', 'add', 'Q1', 'warmup raises val accuracy by >= 1 point')
         e1 = self.start_confirm('warmup', 'C1', '3 seeds on the held-out split; support iff mean gain >= 1 point')
         self.ok('t', 'add', 'train 3 seeds', '--serves', e1, '--done-when', 'three checkpoints and eval json')
         self.ok('t', 'claim', 'T1', '--who', 'gpu-worker-0')
-        self.ok('t', 'done', 'T1', '--fail', '--note', 'CUDA OOM')
+        out = self.ok('t', 'done', 'T1', '--fail', '--note', 'CUDA OOM')
+        self.assertIn(f'{e1} suspended', out)                 # not stopped: same evidence, criteria still frozen
         self.write_result(e1)
-        self.refused('e', 'close', e1, '--status', 'done', '--verdict', 'C1=support', contains='failed')
-        self.ok('t', 'add', 'train 3 seeds, batch 32', '--serves', e1)
-        self.ok('t', 'drop', 'T1', 'OOM; redone as T2')
-        self.ok('t', 'done', 'T2')
+        self.refused('e', 'close', e1, '--status', 'done', '--verdict', 'C1=support', contains='suspended')
+        self.ok('t', 'note', 'T1', 'CUDA OOM; retry with batch 32')
+        self.ok('t', 'open', 'T1')
+        self.ok('t', 'claim', 'T1', '--who', 'gpu-worker-1')
+        self.ok('t', 'done', 'T1')
         self.ok('e', 'close', e1, '--status', 'done', '--verdict', 'C1=support')
         self.assertEqual(self.tier('C1'), 'confirmed')
         self.ok('c', 'add', 'Q1', 'warmup also helps at 10x scale')

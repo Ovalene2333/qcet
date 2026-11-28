@@ -8,14 +8,13 @@
 
 Two rules hold everywhere:
   1. Tiers flow up only through evidence. Finishing tasks never raises a claim.
-  2. A failed task can only stop its evidence. It never counts as evidence against.
+  2. A failed task suspends its evidence until the work is redone. It never counts as evidence against.
 
-Evidence kinds:
+Evidence kinds (all checked the same way: the criteria say what is run and what counts as passing):
   experiment   empirical; confirm level = criteria fixed before the run, cases not looked at
   computation  exhaustive computation; confirms only claims marked --bounded, a hint for unbounded ones
-  proof        a Lean 4 proof; the theorem statement is frozen at start and checked by Lean at close.
-               A proof gives `proved` (or `refuted` for a proof of the negation) once a human has
-               reviewed that the Lean statement says what the claim says (`c review`).
+  proof        e.g. a Lean file; the criteria name the check command and the output that counts as a proof
+A project can require a review before confirm-level support counts (`review` in .qcet/config.json).
 
 Usage (from anywhere inside the project):
   qcet.py init [--mode research|dev]
@@ -30,15 +29,16 @@ Usage (from anywhere inside the project):
   qcet.py c dismiss C1 E3 "why"           E3's verdict, given for older wording, does not apply now
   qcet.py c weaken C1 E3 "why"            count E3's confirm-level support as a hint only (never the reverse)
   qcet.py c resolve C1 E4 "why"           explain a confirm-level verdict against, so it stops contesting
-  qcet.py c review C1 E3 match|mismatch "notes"   HUMAN ONLY: does E3's Lean statement say what C1 says?
+  qcet.py c review C1 E3 ok|reject "notes" [--who name]   when the config asks for review: does E3 show C1?
   qcet.py e new slug [--claims C1,C2] [--level explore|confirm] [--kind experiment|computation|proof]
   qcet.py e link E1 C3 | e promote E1 | e demote E1 "why"
-  qcet.py e start E1                      confirm level: Criteria (or the Lean Statement) committed; frozen
+  qcet.py e start E1                      confirm level: Criteria committed; frozen
   qcet.py e log E1 "text"
-  qcet.py e close E1 --status done --verdict C1=support,C2=none
-  qcet.py e close E1 --status stopped --reason "why"
+  qcet.py e close E1 --status done --verdict C1=support,C2=none [--who name]
+  qcet.py e close E1 --status stopped --reason "why"      give up on it
   qcet.py t add "text" [--serves E1,C2] [--deps T1] [--done-when "..."] [--doc path]
-  qcet.py t claim T1 [--who name] | t note T1 "..." | t park T1 "why" | t open T1 | t done T1 [--fail] [--note "..."] | t drop T1 "why" | t ready
+  qcet.py t claim T1 [--who name] | t note T1 "..." | t park T1 "why" | t done T1 [--fail] [--note "..."] | t drop T1 "why" | t ready
+  qcet.py t open T1                       back to open: a parked task, or a failed one to redo (resumes its evidence)
   qcet.py m [list]                        memory files, what they are for, which sections are pushed when
   qcet.py m show <moment> [--for E3|T2] [--full]   what that moment prints (with --for: filtered as it would be)
   qcet.py agents                          write or update the qcet block in AGENTS.md (and seed .qcet-memory/)
@@ -49,7 +49,7 @@ Memory (M): .qcet-memory/*.md, hand-edited notes on how to work here. A section 
 Moments: brief, e.new, e.start, t.claim, fail, e.close, t.done.
 
 State lives in .qcet/events.jsonl (append-only, written only by this tool); STATE.md is generated.
-.qcet/config.json sets the mode, the Lean check command and the memory limits. Python 3.8+, standard library only.
+.qcet/config.json sets the mode, who reviews, and the memory limits. Python 3.8+, standard library only.
 """
 from __future__ import annotations
 
@@ -64,7 +64,7 @@ import sys
 import time
 from pathlib import Path
 
-__version__ = '0.3.0'
+__version__ = '0.4.0'
 
 STATE_DIR = '.qcet'
 EVENTS = 'events.jsonl'
@@ -76,31 +76,26 @@ LOCK_STALE = 3600    # a lock older than this was left by a crashed command
 EVIDENCE = 'evidence'
 DRAFT_MARK = '<!-- qcet:draft'
 CRITERIA = 'Criteria'
-STATEMENT = 'Statement'
 SOURCES = 'Sources'
-TIERS = ('proved', 'refuted', 'unreviewed', 'confirmed', 'contested', 'running', 'hint', 'untested')
-POSITIVE = ('proved', 'unreviewed', 'confirmed')
-_COMMON = {'proved': 'proved', 'refuted': 'refuted', 'unreviewed': 'proved, statement unreviewed'}
+TIERS = ('confirmed', 'unreviewed', 'contested', 'running', 'hint', 'untested')
 MODES = {
-    'research': {**_COMMON, 'confirmed': 'confirmed', 'contested': 'contested', 'running': 'running',
-                 'hint': 'hint', 'untested': 'untested'},
-    'dev': {**_COMMON, 'confirmed': 'accepted', 'contested': 'disputed', 'running': 'in progress',
-            'hint': 'indicated', 'untested': 'unverified'},
-}
-DEFAULT_CONFIG = {
-    'mode': 'research',
-    'proof_check': ['lake', 'env', 'lean', '{file}'],
-    'proof_cwd': '.',
-    'proof_timeout': 1800,
-    'allowed_axioms': ['propext', 'Classical.choice', 'Quot.sound'],
-    'memory_max_entries': 12,     # per pushed section
-    'memory_max_chars': 500,      # per entry, title included
-    'memory_max_title': 80,       # titles are what the commands print
-    'agents_max_lines': 60,       # non-blank lines of AGENTS.md outside the qcet block
+    'research': {'confirmed': 'confirmed', 'unreviewed': 'confirmed, awaiting review', 'contested': 'contested',
+                 'running': 'running', 'hint': 'hint', 'untested': 'untested'},
+    'dev': {'confirmed': 'accepted', 'unreviewed': 'accepted, awaiting review', 'contested': 'disputed',
+            'running': 'in progress', 'hint': 'indicated', 'untested': 'unverified'},
 }
 VERDICTS = ('support', 'against', 'none')
 LEVELS = ('explore', 'confirm')
 KINDS = ('experiment', 'computation', 'proof')
+REVIEWERS = ('none', 'human', 'other')   # who must accept confirm-level support before it counts
+DEFAULT_CONFIG = {
+    'mode': 'research',
+    'review': {k: 'none' for k in KINDS},
+    'memory_max_entries': 12,     # per pushed section; more are not printed
+    'memory_max_chars': 500,      # per entry, title included
+    'memory_max_title': 80,       # titles are what the commands print
+    'agents_max_lines': 60,       # non-blank lines of AGENTS.md outside the qcet block
+}
 SLUG = re.compile(r'^[a-z0-9][a-z0-9_-]{1,39}$')
 
 DESIGN_TEMPLATE = """# {id} {slug}
@@ -117,25 +112,10 @@ Serves: {claims}
 
 ## {criteria}
 <!-- Confirm level: fill before `qcet.py e start {id}` and commit. Which cases (not looked at before),
-     which measure, what counts as support and as against for each claim. Changing this after start
-     demotes the evidence to explore level. -->
-"""
-
-PROOF_TEMPLATE = """# {id} {slug}
-
-Level: confirm
-Kind: proof (Lean 4)
-Serves: {claims}
-
-## {statement}
-<!-- The Lean 4 theorem header without its proof, frozen at `qcet.py e start {id}` (commit first).
-     Verdict support: this statement is the claim. Verdict against: it is the claim's negation.
-     The proof file listed under Sources must contain it verbatim and a line `#print axioms <name>`. -->
-```lean
-```
-
-## Method
-<!-- Approach, helper lemmas, what was tried. Free to change. -->
+     which measure, what counts as support and as against for each claim. For a proof or a test suite:
+     the statement or tests, the command that checks them, and the output that counts as passing (for Lean:
+     exit code 0 and `#print axioms` listing only standard axioms). Changing this after start demotes the
+     evidence to explore level. -->
 """
 
 RESULT_TEMPLATE = """# {id} result
@@ -146,7 +126,7 @@ RESULT_TEMPLATE = """# {id} result
 <!-- What was found, with numbers, denominators and what was NOT RUN. -->
 
 ## {sources}
-<!-- Backticked paths of the files that hold the numbers or the proof, e.g. `out/run.json`.
+<!-- Backticked paths of the files that hold the numbers, the proof or the check output, e.g. `out/run.json`.
      Required at confirm level. -->
 """
 
@@ -183,11 +163,12 @@ and keeps what agents learn about working here in `.qcet-memory/` (M). Start eve
 
 - Change project state only through `qcet.py`; never edit `.qcet/` or `STATE.md` by hand.
 - A claim's tier is derived from its evidence. Never describe a claim as stronger than its tier.
-- A failed task stops its evidence (`--status stopped`); it is not a negative result.
-- Confirm-level evidence: fill `## Criteria` (for a proof: the Lean `## Statement`) in its `design.md`, commit, then `e start`. Changing it afterwards demotes an experiment and blocks a proof.
-- Every confirm-level result lists the files holding its numbers or proof under `## Sources`.
+- A failed task suspends its evidence until the work is redone (`t open T1` to retry it); it is not a negative result. Close evidence as `stopped` only to give it up.
+- Confirm-level evidence: fill `## Criteria` in its `design.md`, commit, then `e start`. Changing the criteria afterwards demotes the evidence to explore level.
+- Every confirm-level result lists the files holding its numbers, proof or check output under `## Sources`.
 - Data that suggested a claim cannot be its evidence (`c add --from E1`).
-- Pick the evidence kind honestly: `experiment` (empirical), `computation` (exhaustive; confirms only `--bounded` claims), `proof` (Lean 4, checked at close, no `sorry`, standard axioms only).
+- Pick the evidence kind honestly: `experiment` (empirical), `computation` (exhaustive; confirms only `--bounded` claims), `proof` (the criteria name the check, e.g. Lean accepting the file with no `sorry` and only standard axioms).
+- Where `.qcet/config.json` asks for review, confirm-level support counts only after `c review`: by a human (`human`), or by another agent than the one that closed the evidence (`other`, both giving `--who`).
 
 ### Memory
 
@@ -197,7 +178,7 @@ and keeps what agents learn about working here in `.qcet-memory/` (M). Start eve
 
 ### Human only
 
-- `c review`: whether a Lean statement says what the claim says, including the definitions it uses. Agents never run it and never set `QCET_HUMAN`.
+- `c review` where the config says `human` (for a proof: whether the statement says what the claim says, including its definitions). Agents never run it and never set `QCET_HUMAN`.
 - Adding or parking questions, irreversible actions, large compute: ask first.
 - Changing what a rule in AGENTS.md means. Typos, broken links and memory files you may fix yourself.
 
@@ -206,7 +187,7 @@ and keeps what agents learn about working here in `.qcet-memory/` (M). Start eve
 - Do not fabricate or hide results. Report evidence against a claim as readily as evidence for it. Mark what you did not run as NOT RUN.
 - Exploration is free: change cases, measures and direction as often as you like, at explore level.
 - To confirm a claim empirically, test it on cases you have not looked at, against criteria written before the run.
-- Small chores need only a task. Open a claim only for results someone will rely on as fact; Lean helper lemmas are not claims.
+- Small chores need only a task. Open a claim only for results someone will rely on as fact; helper lemmas are not claims.
 """
 
 TUTORIAL_TEXT = """# How memory works here: an example to read once, then rewrite or delete
@@ -226,9 +207,10 @@ A heading that ends with a `when` comment is pushed, e.g. `## Before training <!
 - At those moments the command prints the entry titles; `qcet.py m show <moment> --for <id> --full` prints the text.
 
 In a pushed section every bullet is one entry on one line: `- **a title that reads on its own**: what happens,
-the fix, source`. The source is a task or evidence id, a date, a path or a link. `qcet.py check` keeps pushed
-sections short (limits in `.qcet/config.json`); when one is full, merge similar entries or delete those a tool
-now handles. Git keeps the old text. Sections without `when` are ordinary notes, read when needed.
+the fix, source`. The source is a task or evidence id, a date, a path or a link. `qcet.py check` warns when an
+entry breaks this or a section grows past its limits (in `.qcet/config.json`); commands print only the first
+entries of a long section, so merge similar ones or delete those a tool now handles. Git keeps the old text.
+Sections without `when` are ordinary notes, read when needed.
 
 ## Before starting a confirm run <!-- when: e.start:experiment e.start:computation -->
 
@@ -277,10 +259,6 @@ def write(path, text):
         fh.write(text)
 
 
-def flat(text):
-    return ' '.join(text.split())
-
-
 def section(text, title):
     """Body of a `## title` section with HTML comments removed; None if the section is absent."""
     pattern = rf'^##[ \t]+{re.escape(title)}[ \t]*$(.*?)(?=^##[ \t]|\Z)'
@@ -291,21 +269,6 @@ def section(text, title):
         return None
     m = found[0]
     return re.sub(r'<!--.*?-->', '', m.group(1), flags=re.S).strip()
-
-
-def lean_statement(design_text):
-    """The frozen theorem header from a `## Statement` section: whitespace collapsed, proof cut off."""
-    body = section(design_text, STATEMENT) or ''
-    m = re.search(r'```[a-zA-Z0-9]*[ \t]*\n(.*?)```', body, re.S)
-    stmt = flat(m.group(1) if m else body.replace('```', ''))
-    if ':=' in stmt:
-        stmt = stmt[:stmt.index(':=')].strip()
-    return stmt
-
-
-def theorem_name(stmt):
-    m = re.match(r'(?:@\[[^\]]*\]\s*)?(?:(?:private|protected|noncomputable)\s+)*(?:theorem|lemma)\s+([^\s({\[:]+)', stmt)
-    return m.group(1) if m else None
 
 
 def source_paths(result_text):
@@ -428,8 +391,9 @@ class State:
     def op_c_resolve(self, ev):
         self._mark(ev, 'resolved', ev['reason'])
 
-    def op_c_review(self, ev):
-        self._mark(ev, 'reviewed', {'match': ev['match'], 'notes': ev['notes'], 'via': ev.get('via')})
+    def op_c_review(self, ev):     # 0.3 wrote `match` (a Lean statement review); it means the same as `ok`
+        self._mark(ev, 'reviewed', {'ok': ev.get('ok', ev.get('match')), 'notes': ev['notes'],
+                                    'via': ev.get('via'), 'who': ev.get('who')})
 
     def op_e_new(self, ev):
         for k in ev['claims']:
@@ -437,7 +401,7 @@ class State:
         self.E[ev['id']] = {'id': ev['id'], 'slug': ev['slug'], 'level': ev['level'],
                             'kind': ev.get('kind', 'experiment'), 'claims': list(ev['claims']),
                             'status': 'open', 'criteria': None, 'commit': None, 'demoted': None,
-                            'verdicts': {}, 'reason': None, 'proof': None}
+                            'verdicts': {}, 'reason': None, 'who': None}
 
     def op_e_link(self, ev):
         self.get(ev['c'])
@@ -461,7 +425,7 @@ class State:
         e['reason'] = ev.get('reason')
         e['verdicts'] = {k: {'verdict': v, 'version': self.get(k)['version']}
                          for k, v in ev.get('verdicts', {}).items()}
-        e['proof'] = ev.get('proof')
+        e['who'] = ev.get('who')
         if ev.get('demoted'):
             e['demoted'] = ev['demoted']
 
@@ -548,16 +512,47 @@ def config(root):
     return {**DEFAULT_CONFIG, **(json.loads(read(path)) if path.is_file() else {})}
 
 
+def review_rules(root):
+    """Evidence kind -> who must accept confirm-level support before it counts ('none', 'human', 'other')."""
+    rules = config(root).get('review') or {}
+    return {k: rules.get(k, 'none') if isinstance(rules, dict) else 'none' for k in KINDS}
+
+
+def config_problems(root):
+    rules = config(root).get('review')
+    if not isinstance(rules, dict):
+        return [('error', f'{STATE_DIR}/{CONFIG}: "review" maps evidence kinds to one of {", ".join(REVIEWERS)}')]
+    out = [('error', f'{STATE_DIR}/{CONFIG}: review.{k} is {v!r}; use one of {", ".join(REVIEWERS)}')
+           for k, v in rules.items() if v not in REVIEWERS]
+    out += [('error', f'{STATE_DIR}/{CONFIG}: review.{k}: no such evidence kind ({", ".join(KINDS)})')
+            for k in rules if k not in KINDS]
+    return out
+
+
 def edir(root, e):
     return root / EVIDENCE / f"{e['id']}_{e['slug']}"
 
 
+def failed_tasks(st, e):
+    """Failed tasks serving open or running evidence: they suspend it until the work is redone."""
+    if e['status'] not in ('open', 'running'):
+        return []
+    return [t['id'] for t in st.T.values() if e['id'] in t['serves'] and t['status'] == 'failed']
+
+
+def e_status(st, e):
+    failed = failed_tasks(st, e)
+    return f"suspended ({', '.join(failed)} failed)" if failed else e['status']
+
+
 # ---------- derived tiers ----------
 
-def claim_view(st, cid):
+def claim_view(st, cid, review=None):
+    """One claim's tier from its evidence. `review`: evidence kind -> who must accept support first."""
+    review = review or {}
     c = st.C[cid]
-    view = {k: [] for k in ('proved', 'refuted', 'unreviewed', 'support', 'against', 'hint_for',
-                            'hint_against', 'old', 'running', 'mismatch', 'flags', 'inconsistent')}
+    view = {k: [] for k in ('support', 'unreviewed', 'against', 'hint_for', 'hint_against', 'old', 'running',
+                            'flags')}
     for e in st.E.values():
         if cid not in e['claims']:
             continue
@@ -574,70 +569,47 @@ def claim_view(st, cid):
             if key not in c['dismissed']:
                 view['old'].append(e['id'])
             continue
-        if e['kind'] == 'proof':
-            review = c['reviewed'].get(key)
-            if review and not review['match']:
-                view['mismatch'].append(e['id'])
-            elif v['verdict'] == 'support':
-                view['proved' if review else 'unreviewed'].append(e['id'])
-            elif review:
-                view['refuted'].append(e['id'])
-            elif key in c['resolved']:
-                view['hint_against'].append(e['id'])
-            else:
-                view['against'].append(e['id'])       # an unreviewed refutation contests
-            continue
         confirm = e['level'] == 'confirm' and not e['demoted']
         if e['kind'] == 'computation' and not c['bounded'] and confirm and v['verdict'] == 'support':
             confirm = False    # finitely many cases cannot confirm an unbounded claim; one counterexample refutes it
             view['flags'].append(f"computation {e['id']} cannot confirm an unbounded claim")
         if v['verdict'] == 'support':
-            view['support' if confirm and key not in c['weakened'] else 'hint_for'].append(e['id'])
+            reviewed = c['reviewed'].get(key)
+            if not confirm or key in c['weakened']:
+                view['hint_for'].append(e['id'])
+            elif reviewed and not reviewed['ok']:
+                view['flags'].append(f"review rejected {e['id']}: {reviewed['notes']}")
+            elif review.get(e['kind'], 'none') != 'none' and not reviewed:
+                view['unreviewed'].append(e['id'])
+            else:
+                view['support'].append(e['id'])
         elif confirm and key not in c['resolved']:
-            view['against'].append(e['id'])
+            view['against'].append(e['id'])      # lowering needs no review
         else:
             view['hint_against'].append(e['id'])
-    if view['proved'] and (view['refuted'] or view['against']):
-        view['inconsistent'].append(f"proved by {', '.join(view['proved'])} but contradicted by "
-                                    f"{', '.join(view['refuted'] + view['against'])}")
-    if view['refuted'] and (view['support'] or view['unreviewed']):
-        view['inconsistent'].append(f"refuted by {', '.join(view['refuted'])} but supported by "
-                                    f"{', '.join(view['support'] + view['unreviewed'])}")
-    if view['inconsistent'] or view['against']:
+    if view['against']:
         tier = 'contested'
-    elif view['refuted']:
-        tier = 'refuted'
-    elif view['proved']:
-        tier = 'proved'
-    elif view['unreviewed']:
-        tier = 'unreviewed'
     elif view['support']:
         tier = 'confirmed'
+    elif view['unreviewed']:
+        tier = 'unreviewed'
     elif view['running']:
         tier = 'running'
     elif view['hint_for'] or view['hint_against']:
         tier = 'hint'
     else:
         tier = 'untested'
-    if tier in ('proved', 'unreviewed') and view['hint_against']:
-        view['flags'].append(f"exploratory evidence against a proved claim: {', '.join(view['hint_against'])}")
-    elif view['hint_for'] and view['hint_against']:
+    if view['hint_for'] and view['hint_against']:
         view['flags'].append('hints both ways')
     if view['old']:
         view['flags'].append('verdicts for older wording: ' + ', '.join(view['old']))
-    if view['mismatch']:
-        view['flags'].append(f"Lean statement does not say what the claim says: {', '.join(view['mismatch'])}")
     view['tier'] = tier
     return view
 
 
-def derive(st):
-    """Claim id -> view with final tier.
-
-    An empirical `confirmed` claim cannot rest on claims that are not at least confirmed. A Lean proof is not
-    capped by its dependencies: the kernel checked the whole chain it uses.
-    """
-    views = {k: claim_view(st, k) for k in st.C}
+def derive(st, review=None):
+    """Claim id -> view with final tier. A confirmed claim cannot rest on claims that are not confirmed."""
+    views = {k: claim_view(st, k, review) for k in st.C}
     final, loops = {}, []
 
     def resolve(k, stack):
@@ -647,8 +619,8 @@ def derive(st):
             loops.append(' -> '.join(stack[stack.index(k):] + [k]))
             return 'untested'
         tier = views[k]['tier']
-        weak = [d for d in st.C[k]['uses'] if resolve(d, stack + [k]) not in POSITIVE]
-        if tier == 'confirmed' and weak:
+        weak = [d for d in st.C[k]['uses'] if resolve(d, stack + [k]) != 'confirmed']
+        if tier in ('confirmed', 'unreviewed') and weak:
             tier = 'hint'
             views[k]['flags'].append('relies on unconfirmed ' + ', '.join(weak))
         final[k] = tier
@@ -673,26 +645,11 @@ def would_loop(st, cid, on):
     return False
 
 
-def awaiting_review(st):
-    """(claim, evidence, statement) for proof verdicts that count once a human reviews them."""
-    out = []
-    for e in st.E.values():
-        if e['kind'] != 'proof' or e['status'] != 'done':
-            continue
-        for cid, v in e['verdicts'].items():
-            c = st.C[cid]
-            key = f"{e['id']}@{c['version']}"
-            current = v['version'] == c['version'] or key in c['accepted']
-            if v['verdict'] != 'none' and current and key not in c['reviewed'] and key not in c['resolved']:
-                out.append((cid, e['id'], e['criteria']))
-    return out
-
-
 # ---------- generated view, check, brief ----------
 
 def render(st, root):
     names = MODES.get(config(root)['mode'], MODES['research'])
-    views, _ = derive(st)
+    views, _ = derive(st, review_rules(root))
     out = ['# State', '', '<!-- generated by qcet.py; do not edit -->', '']
     for q in st.Q.values():
         out.append(f"## {q['id']} [{q['status']}] {q['text']}")
@@ -701,15 +658,14 @@ def render(st, root):
         for c in claims:
             v = views[c['id']]
             lines = []
-            for label, key in (('proved by', 'proved'), ('refuted by', 'refuted'),
-                               ('proof awaiting review', 'unreviewed'), ('confirm support', 'support'),
+            for label, key in (('confirm support', 'support'), ('support awaiting review', 'unreviewed'),
                                ('confirm against', 'against'), ('hint for', 'hint_for'),
                                ('hint against', 'hint_against'), ('running', 'running')):
                 if v[key]:
                     lines.append(f"{label}: {', '.join(v[key])}")
             lines += [f"uses {', '.join(c['uses'])}"] if c['uses'] else []
             lines += [f"from {c['origin']}"] if c.get('origin') else []
-            lines += [f'INCONSISTENT: {x}' for x in v['inconsistent']] + v['flags']
+            lines += v['flags']
             bounded = ' [bounded]' if c['bounded'] else ''
             out.append(f"- **{c['id']}** [{names[v['tier']]}] {c['text']} (v{c['version']}){bounded}")
             out += [f'  - {line}' for line in lines]
@@ -722,10 +678,8 @@ def render(st, root):
         for e in st.E.values():
             verdicts = ', '.join(f"{k}={v['verdict']}" for k, v in e['verdicts'].items())
             note = e['reason'] or (f"demoted: {e['demoted']}" if e['demoted'] else '')
-            if e['kind'] == 'proof' and e['criteria']:
-                note = (note + ' ' if note else '') + f"`{e['criteria']}`"
             out.append(f"| [{e['id']}]({EVIDENCE}/{e['id']}_{e['slug']}/) {e['slug']} | {e['kind']} | {e['level']} "
-                       f"| {e['status']} | {', '.join(e['claims'])} | {verdicts} | {note} |")
+                       f"| {e_status(st, e)} | {', '.join(e['claims'])} | {verdicts} | {note} |")
         out.append('')
     if st.T:
         out += ['## Tasks', '', '| id | status | serves | deps | text | done when |',
@@ -739,6 +693,9 @@ def render(st, root):
     return '\n'.join(out).rstrip() + '\n'
 
 
+REVIEWED_BY = {'human': 'a human', 'other': 'another agent than the one that closed it'}
+
+
 def check(root, st=None):
     """List of (level, message); level is 'error' or 'warn'."""
     problems = []
@@ -746,7 +703,9 @@ def check(root, st=None):
         st = st or load(root)
     except QcetError as exc:
         return [('error', str(exc))]
-    views, loops = derive(st)
+    problems += config_problems(root)
+    review = review_rules(root)
+    views, loops = derive(st, review)
     for loop in loops:
         problems.append(('error', f'claims rely on each other in a loop: {loop}'))
     for e in st.E.values():
@@ -755,23 +714,25 @@ def check(root, st=None):
         failed = [t['id'] for t in st.T.values() if e['id'] in t['serves'] and t['status'] == 'failed']
         if e['status'] == 'done' and failed:
             problems.append(('error', f"{e['id']} is done although tasks {failed} serving it failed"))
+        if failed_tasks(st, e):
+            problems.append(('warn', f"{e['id']} is suspended: {', '.join(failed)} failed. Redo the work "
+                                     f"(`t open {failed[0]}`), or close {e['id']} as stopped to give it up"))
         if e['demoted'] and e['level'] == 'confirm':
             problems.append(('warn', f"{e['id']} counts as explore level: {e['demoted']}"))
     for t in st.T.values():
         if t.get('doc') and not (root / t['doc']).exists():
             problems.append(('error', f"{t['id']}: linked document {t['doc']} is missing"))
     for k, v in views.items():
-        for msg in v['inconsistent']:
-            problems.append(('error', f'{k} is inconsistent: {msg}; a proof, a refutation or a Lean statement is wrong'))
         if v['old']:
             problems.append(('warn', f"{k}: verdicts from {', '.join(v['old'])} were for older wording; "
                                      f"`c accept {k} <E>` the ones that still apply, `c dismiss` the others"))
-        if v['tier'] == 'contested' and not v['inconsistent']:
+        if v['tier'] == 'contested':
             problems.append(('warn', f"{k} is contested by {', '.join(v['against'])}: narrow the claim "
                                      f"(`c edit`) or explain (`c resolve`)"))
-    for cid, eid, stmt in awaiting_review(st):
-        problems.append(('warn', f'{cid} needs a human to check that {eid} proves what it says: `{stmt}` '
-                                 f'(`c review {cid} {eid} match|mismatch "notes"`)'))
+        for eid in v['unreviewed']:
+            who = review[st.E[eid]['kind']]
+            problems.append(('warn', f"{k}: support from {eid} counts once {REVIEWED_BY[who]} reviews it "
+                                     f"(`c review {k} {eid} ok|reject \"notes\"`)"))
     problems += agents_problems(root)
     problems += memory_problems(root, st)
     view = root / VIEW
@@ -784,19 +745,18 @@ def brief(root):
     st = load(root)
     mode = config(root)['mode']
     names = MODES.get(mode, MODES['research'])
-    views, _ = derive(st)
+    views, _ = derive(st, review_rules(root))
     out = [f'qcet {__version__} — {root.name} (mode {mode})']
     for q in st.Q.values():
         out.append(f"{q['id']} [{q['status']}] {q['text']}")
         for c in (c for c in st.C.values() if c['q'] == q['id']):
             v = views[c['id']]
-            notes = v['inconsistent'] + v['flags']
-            flags = f"  ({'; '.join(notes)})" if notes else ''
+            flags = f"  ({'; '.join(v['flags'])})" if v['flags'] else ''
             out.append(f"  {c['id']} [{names[v['tier']]}] {c['text']}{flags}")
     live = [e for e in st.E.values() if e['status'] in ('open', 'running')]
     if live:
         out.append('Evidence in progress: ' + '; '.join(
-            f"{e['id']} {e['slug']} ({e['kind']}, {e['level']}, {e['status']})" for e in live))
+            f"{e['id']} {e['slug']} ({e['kind']}, {e['level']}, {e_status(st, e)})" for e in live))
     claimed = [t for t in st.T.values() if t['status'] == 'claimed']
     if claimed:
         out.append('Claimed tasks: ' + '; '.join(f"{t['id']} {t['text']} ({t['who'] or '?'})" for t in claimed))
@@ -807,7 +767,7 @@ def brief(root):
     if docs:
         out.append(f'Memory ({MEMORY}/; search with `rg <word> {MEMORY}`):')
         out += [f"  {d['file']} — {d['purpose'] or '(no purpose line)'}" for d in docs]
-    push = lessons(root, st, 'brief', note_problems=False)    # the check below lists them
+    push = lessons(root, st, 'brief')
     if push:
         out.append(push.lstrip('\n'))
     changes = recent_changes(root)
@@ -933,7 +893,7 @@ def memory(root):
         try:
             lines = read(path).splitlines()
         except (OSError, UnicodeDecodeError) as exc:
-            problems.append(('error', f'{rel}: cannot be read as UTF-8 text ({exc})'))
+            problems.append(('warn', f'{rel}: cannot be read as UTF-8 text ({exc})'))
             continue
         first = next((line for line in lines if line.strip()), '')
         doc = {'file': path.relative_to(base).as_posix(), 'sections': [],
@@ -955,7 +915,7 @@ def memory(root):
                 w = WHEN.search(h.group(2))
                 if w:
                     moments, words, errs = parse_when(w.group(1))
-                    problems += [('error', f'{rel}:{n}: {e}') for e in errs]
+                    problems += [('warn', f'{rel}:{n}: {e}') for e in errs]
                     sec = {'file': doc['file'], 'title': WHEN.sub('', h.group(2)).strip(), 'line': n,
                            'moments': moments, 'words': words, 'entries': []}
                     doc['sections'].append(sec)
@@ -968,34 +928,35 @@ def memory(root):
                 sec['entries'].append({'title': ENTRY.match(line).group(1).strip(), 'text': line.strip(), 'line': n})
                 last_entry = n
             elif BULLET.match(line):
-                problems.append(('error', f'{rel}:{n}: in a pushed section every bullet is an entry on one line: '
+                problems.append(('warn', f'{rel}:{n}: in a pushed section every bullet is an entry on one line: '
                                           f'`- **title**: what happens, the fix, source`'))
             elif last_entry == n - 1:
-                problems.append(('error', f'{rel}:{n}: an entry is one line: join this to the line above'))
+                problems.append(('warn', f'{rel}:{n}: an entry is one line: join this to the line above'))
                 last_entry = n
     return docs, problems
 
 
 def memory_problems(root, st):
+    """Format and size problems in memory. All are warnings: notes never block a command or a commit."""
     docs, problems = memory(root)
     cfg = config(root)
     for doc in docs:
         for sec in doc['sections']:
             where = f"{MEMORY}/{doc['file']}"
             if len(sec['entries']) > cfg['memory_max_entries']:
-                problems.append(('error', f"{where}:{sec['line']}: \"{sec['title']}\" has {len(sec['entries'])} "
-                                          f"entries (limit {cfg['memory_max_entries']}): merge similar ones or "
-                                          f"delete those a tool now handles; git keeps the old text"))
+                problems.append(('warn', f"{where}:{sec['line']}: \"{sec['title']}\" has {len(sec['entries'])} "
+                                         f"entries and only the first {cfg['memory_max_entries']} are printed: merge "
+                                         f"similar ones or delete those a tool now handles; git keeps the old text"))
             for x in sec['entries']:
                 at = f"{where}:{x['line']}"
                 if len(x['text']) > cfg['memory_max_chars']:
-                    problems.append(('error', f"{at}: entry is {len(x['text'])} characters (limit "
-                                              f"{cfg['memory_max_chars']}): keep the story in its source"))
+                    problems.append(('warn', f"{at}: entry is {len(x['text'])} characters (limit "
+                                             f"{cfg['memory_max_chars']}): keep the story in its source"))
                 if len(x['title']) > cfg['memory_max_title']:
-                    problems.append(('error', f"{at}: title is {len(x['title'])} characters (limit "
-                                              f"{cfg['memory_max_title']}): the title is what commands print"))
+                    problems.append(('warn', f"{at}: title is {len(x['title'])} characters (limit "
+                                             f"{cfg['memory_max_title']}): the title is what commands print"))
                 if not SOURCE.search(x['text'][len(x['title']) + 6:]):
-                    problems.append(('error', f'{at}: give the source (a task or evidence id, a date, a path or a link)'))
+                    problems.append(('warn', f'{at}: give the source (a task or evidence id, a date, a path or a link)'))
                 unknown = sorted({k for k in ID.findall(x['text']) if k not in st.table(k)})
                 if unknown:
                     problems.append(('warn', f"{at}: {', '.join(unknown)} not found in this project"))
@@ -1059,22 +1020,23 @@ def describe_when(sec):
     return f"when: {when}" + (f" | if: {' '.join(sec['words'])}" if sec['words'] else '')
 
 
-def lessons(root, st, moment, e=None, t=None, note_problems=True):
+def lessons(root, st, moment, e=None, t=None):
     """Memory titles appended to a command's output at a moment. Reading memory never fails the command."""
     try:
-        secs, problems = pushed(root, st, moment, e, t)
-    except (OSError, UnicodeDecodeError) as exc:
+        secs, _ = pushed(root, st, moment, e, t)
+        limit = config(root)['memory_max_entries']
+    except (OSError, UnicodeDecodeError, ValueError) as exc:
         return f'\nmemory: could not read {MEMORY}/ ({exc})'
     out = []
     ref = (e or t or {}).get('id')
+    show = f"`qcet.py m show {moment}{f' --for {ref}' if ref else ''} --full`"
     if secs:
-        out.append(f"memory for {moment} (titles; `qcet.py m show {moment}{f' --for {ref}' if ref else ''} --full` "
-                   f"prints the entries):")
+        out.append(f"memory for {moment} (titles; {show} prints the entries):")
         for sec in secs:
             out.append(f"  {sec['file']} › {sec['title']}")
-            out += [f"    - {x['title']}" for x in sec['entries']]
-    if note_problems and any(level == 'error' for level, _ in problems):
-        out.append(f'memory: {MEMORY}/ has format problems; `qcet.py check` lists them')
+            out += [f"    - {x['title']}" for x in sec['entries'][:limit]]
+            if len(sec['entries']) > limit:
+                out.append(f"    ... and {len(sec['entries']) - limit} more ({show})")
     return '\n' + '\n'.join(out) if out else ''
 
 
@@ -1144,7 +1106,7 @@ def cmd_m(root, st, a):
     return '\n'.join(out)
 
 
-# ---------- git and Lean ----------
+# ---------- git ----------
 
 def git(root, *args):
     return subprocess.run(['git', *args], cwd=root, capture_output=True, text=True, encoding='utf-8')
@@ -1159,69 +1121,6 @@ def committed_clean(root, path):
     if git(root, 'status', '--porcelain', '--', rel).stdout.strip():
         fail(f'{rel} has uncommitted changes: commit the criteria, then start')
     return git(root, 'rev-parse', 'HEAD').stdout.strip()
-
-
-def parse_axioms(output, name):
-    """Axioms Lean printed for `name` (namespaced names match too); None if not printed."""
-    text = flat(output)
-    for m in re.finditer(r"'([^']+)' (?:depends on axioms: \[([^\]]*)\]|does not depend on any axioms)", text):
-        if m.group(1) == name or m.group(1).endswith('.' + name):
-            return [x.strip() for x in (m.group(2) or '').split(',') if x.strip()]
-    return None
-
-
-def check_proof(root, st, e, result_text):
-    """Run the configured Lean check on the proof file; return a record for the close event or fail."""
-    cfg = config(root)
-    path = edir(root, e)
-    stmt = e['criteria']
-    if lean_statement(read(path / 'design.md')) != stmt:
-        fail('the Lean statement in design.md changed after start: a different statement needs new evidence')
-    name = theorem_name(stmt)
-    files = []
-    for p in source_paths(result_text):
-        if p.endswith('.lean'):
-            f = root / p if (root / p).exists() else path / p
-            if f.exists():
-                files.append(f)
-    main = [f for f in files if stmt in flat(read(f))]
-    if not main:
-        fail(f'no .lean file under ## {SOURCES} contains the frozen statement (whitespace aside): `{stmt}`')
-    lean = main[0]
-    text = read(lean)
-    if not re.search(rf'^[ \t]*#print[ \t]+axioms[ \t]+(?:\S+\.)?{re.escape(name)}[ \t]*$', text, re.M):
-        fail(f'add a line `#print axioms {name}` after the proof in {lean.name}')
-    cmd = [part.replace('{file}', str(lean.resolve())) for part in cfg['proof_check']]
-    try:
-        r = subprocess.run(cmd, cwd=root / cfg['proof_cwd'], capture_output=True, text=True, encoding='utf-8',
-                           errors='replace', timeout=cfg['proof_timeout'])
-    except FileNotFoundError:
-        fail(f'Lean check command not found: {cmd[0]} (set "proof_check" in {STATE_DIR}/{CONFIG})')
-    except subprocess.TimeoutExpired:
-        fail(f"Lean check timed out after {cfg['proof_timeout']} s")
-    output = (r.stdout or '') + (r.stderr or '')
-    if r.returncode != 0 or re.search(r':\d+:\d+: error', output):
-        fail('Lean check failed:\n' + '\n'.join(output.strip().splitlines()[-15:]))
-    axioms = parse_axioms(output, name)
-    if axioms is None:
-        fail(f'Lean printed no axioms for {name}: is `#print axioms {name}` in {lean.name}?')
-    bad = [x for x in axioms if x not in cfg['allowed_axioms']]
-    if bad:
-        fail(f"{name} depends on {', '.join(bad)}: not a complete proof"
-             + (' (sorryAx means a sorry somewhere below it)' if 'sorryAx' in bad else ''))
-    missing = []
-    for other in st.E.values():
-        if other['kind'] != 'proof' or other['id'] == e['id'] or not other['criteria']:
-            continue
-        dep = theorem_name(other['criteria'])
-        if dep and re.search(rf'(?<![\w]){re.escape(dep)}(?![\w])', text):
-            for cid in e['claims']:
-                missing += [f'{cid} -> {k} (uses `{dep}`)' for k in other['claims']
-                            if k not in e['claims'] and k not in st.C[cid]['uses']]
-    if missing:
-        fail('the proof uses theorems of other claims that are not declared: '
-             + '; '.join(sorted(set(missing))) + '. Run `c depend <claim> <other>` first')
-    return {'file': os.path.relpath(lean, root).replace(os.sep, '/'), 'theorem': name, 'axioms': axioms}
 
 
 # ---------- commands ----------
@@ -1296,8 +1195,8 @@ def cmd_c(root, st, a):
         if a.bounded or a.unbounded:
             ev['bounded'] = bool(a.bounded)
         append(root, st, ev)
-        counted = sorted(set(sum((before[k] for k in ('proved', 'refuted', 'unreviewed', 'support', 'against',
-                                                      'hint_for', 'hint_against')), [])))
+        counted = sorted(set(sum((before[k] for k in ('support', 'unreviewed', 'against', 'hint_for',
+                                                      'hint_against')), [])))
         return (f"{c['id']} is now v{c['version']}" + (f"; verdicts from {', '.join(counted)} were for the old wording "
                 f"and stop counting until `c accept`" if counted else ''))
     if a.action == 'depend':
@@ -1328,31 +1227,39 @@ def cmd_c(root, st, a):
     if not current:
         fail(f"{e['id']} was for older wording of {c['id']} and does not count now")
     if a.action == 'review':
-        if e['kind'] != 'proof':
-            fail(f"only proof evidence is reviewed; {e['id']} is {e['kind']}")
+        reviewer = review_rules(root)[e['kind']]
+        if v['verdict'] != 'support' or e['level'] != 'confirm' or e['demoted'] or reviewer == 'none':
+            fail(f"{e['id']} needs no review for {c['id']}: only confirm-level support is reviewed, and only for kinds "
+                 f"the config sends to review (review.{e['kind']} is {reviewer}). To lower support use `c weaken`")
         if key in c['reviewed']:
             fail(f"{e['id']} was already reviewed for {c['id']} v{c['version']}")
-        if len(a.args) < 4 or a.args[2] not in ('match', 'mismatch'):
-            fail('usage: c review C1 E3 match|mismatch "notes (statement and the definitions it uses)"')
-        via = human_at_terminal()
-        if not via:
-            fail('review is a human step: run it yourself in a terminal (or set QCET_HUMAN=1 for this one command)')
-        notes = one_line(a.args[3:], 'notes')
-        append(root, st, {'op': 'c.review', 'id': c['id'], 'e': e['id'], 'match': a.args[2] == 'match',
-                          'notes': notes, 'via': via})
-        return f"{c['id']}: {e['id']} reviewed as {a.args[2]}"
+        if len(a.args) < 4 or a.args[2] not in ('ok', 'reject'):
+            fail('usage: c review C1 E3 ok|reject "notes" [--who name]')
+        ev = {'op': 'c.review', 'id': c['id'], 'e': e['id'], 'ok': a.args[2] == 'ok',
+              'notes': one_line(a.args[3:], 'notes')}
+        if reviewer == 'human':
+            ev['via'] = human_at_terminal()
+            if not ev['via']:
+                fail(f"review.{e['kind']} is human: run it yourself in a terminal (or set QCET_HUMAN=1 for this one "
+                     f"command)")
+        else:
+            if not a.who:
+                fail(f"review.{e['kind']} is other: give --who, a name other than the one that closed {e['id']}")
+            if a.who == e['who']:
+                fail(f"{a.who} closed {e['id']}; the review must come from someone else")
+        if a.who:
+            ev['who'] = a.who
+        append(root, st, ev)
+        return f"{c['id']}: {e['id']} reviewed: {a.args[2]}"
     if a.action == 'weaken':
-        if (v['verdict'] != 'support' or e['level'] != 'confirm' or e['demoted'] or key in c['weakened']
-                or e['kind'] == 'proof'):
-            fail(f"only an empirical confirm-level support that still counts can be weakened; {e['id']} is not one for "
-                 f"{c['id']} (a verdict against can only be explained with `c resolve`; a proof is judged by `c review`)")
+        if v['verdict'] != 'support' or e['level'] != 'confirm' or e['demoted'] or key in c['weakened']:
+            fail(f"only a confirm-level support that still counts can be weakened; {e['id']} is not one for "
+                 f"{c['id']} (a verdict against can only be explained with `c resolve`)")
         append(root, st, {'op': 'c.weaken', 'id': c['id'], 'e': e['id'], 'reason': one_line(a.args[2:], 'reason')})
         return f"{e['id']} now counts only as a hint for {c['id']}"
     if a.action == 'resolve':
         if v['verdict'] != 'against' or e['level'] != 'confirm' or e['demoted']:
             fail(f"only a confirm-level verdict against needs resolving; {e['id']} is not one for {c['id']}")
-        if e['kind'] == 'proof' and key in c['reviewed']:
-            fail(f"{e['id']} is a reviewed refutation: the claim is false as worded; narrow it with `c edit`")
         reason = one_line(a.args[2:], 'reason')
         append(root, st, {'op': 'c.resolve', 'id': c['id'], 'e': e['id'], 'reason': reason})
         return f"{e['id']} now shows as an explained hint against {c['id']}"
@@ -1368,10 +1275,6 @@ def cmd_e(root, st, a):
         for k in claims:
             st.get(k)
         level = a.level
-        if a.kind == 'proof':
-            if a.level_given and a.level != 'confirm':
-                fail('a proof is confirm level by nature; explore with experiments, computations or tasks')
-            level = 'confirm'
         if level == 'confirm' and not claims:
             fail('confirm-level evidence must serve at least one claim (--claims C1)')
         key = st.next_id('E')
@@ -1381,8 +1284,8 @@ def cmd_e(root, st, a):
             fail(f'{path} already exists')
         path.mkdir(parents=True)
         fmt = dict(id=key, slug=slug, level=level, kind=a.kind, claims=', '.join(claims) or '(none yet)',
-                   criteria=CRITERIA, statement=STATEMENT, sources=SOURCES, draft=DRAFT_MARK)
-        write(path / 'design.md', (PROOF_TEMPLATE if a.kind == 'proof' else DESIGN_TEMPLATE).format(**fmt))
+                   criteria=CRITERIA, sources=SOURCES, draft=DRAFT_MARK)
+        write(path / 'design.md', DESIGN_TEMPLATE.format(**fmt))
         write(path / 'result.md', RESULT_TEMPLATE.format(**fmt))
         write(path / 'log.md', LOG_TEMPLATE.format(**fmt))
         append(root, st, {'op': 'e.new', 'id': key, 'slug': slug, 'level': level, 'kind': a.kind, 'claims': claims})
@@ -1414,8 +1317,6 @@ def cmd_e(root, st, a):
         append(root, st, {'op': 'e.level', 'id': e['id'], 'level': 'confirm'})
         return f"{e['id']} is confirm level: fill ## {CRITERIA}, commit, then `e start {e['id']}`"
     if a.action == 'demote':
-        if e['kind'] == 'proof':
-            fail('a proof is not demoted: close it as stopped, or let the review decide')
         if e['level'] != 'confirm' or e['demoted']:
             fail(f"{e['id']} already counts as explore level")
         append(root, st, {'op': 'e.demote', 'id': e['id'], 'reason': one_line(a.args[1:], 'reason')})
@@ -1427,19 +1328,14 @@ def cmd_e(root, st, a):
         if e['level'] == 'confirm':
             design = path / 'design.md'
             rel = design.relative_to(root).as_posix()
-            if e['kind'] == 'proof':
-                frozen = lean_statement(read(design))
-                if not frozen or not theorem_name(frozen):
-                    fail(f'put the Lean theorem header (theorem name ... : statement) under ## {STATEMENT} in {rel}')
-            else:
-                frozen = section(read(design), CRITERIA)
-                if not frozen:
-                    fail(f'fill ## {CRITERIA} in {rel} before starting')
+            frozen = section(read(design), CRITERIA)
+            if not frozen:
+                fail(f'fill ## {CRITERIA} in {rel} before starting')
             ev['commit'] = committed_clean(root, design)
             ev['criteria'] = frozen
         append(root, st, ev)
-        return f"{e['id']} running" + (f" with {'statement' if e['kind'] == 'proof' else 'criteria'} fixed at "
-                                       f"{ev['commit'][:10]}" if 'commit' in ev else '') + lessons(root, st, 'e.start', e=e)
+        return (f"{e['id']} running" + (f" with criteria fixed at {ev['commit'][:10]}" if 'commit' in ev else '')
+                + lessons(root, st, 'e.start', e=e))
     fail(f'unknown action e {a.action}')
 
 
@@ -1458,13 +1354,12 @@ def close_evidence(root, st, e, a):
     if a.status != 'done':
         fail('--status done or --status stopped')
     if e['level'] == 'confirm' and e['status'] != 'running':
-        what = STATEMENT if e['kind'] == 'proof' else CRITERIA
-        fail(f"{e['id']} is confirm level but never started: fill ## {what}, commit, then `e start {e['id']}`")
+        fail(f"{e['id']} is confirm level but never started: fill ## {CRITERIA}, commit, then `e start {e['id']}`")
     tasks = [t for t in st.T.values() if e['id'] in t['serves']]
-    failed = [t['id'] for t in tasks if t['status'] == 'failed']
+    failed = failed_tasks(st, e)
     if failed:
-        fail(f"tasks {', '.join(failed)} serving {e['id']} failed. A failed task is not a result: close with "
-             f"--status stopped, or redo the work in a new task and `t drop` the failed one")
+        fail(f"{e['id']} is suspended: {', '.join(failed)} failed, and a failed task is not a result. Redo the work "
+             f"(`t open {failed[0]}`, or a new task and `t drop {failed[0]}`), or close as stopped to give it up")
     unfinished = [t['id'] for t in tasks if t['status'] in ('open', 'claimed')]
     if unfinished:
         fail(f"tasks {', '.join(unfinished)} serving {e['id']} are not finished")
@@ -1491,19 +1386,21 @@ def close_evidence(root, st, e, a):
     if e['level'] == 'confirm':
         paths = source_paths(text)
         if not paths:
-            fail(f'confirm-level result needs a ## {SOURCES} section listing the files that hold the numbers or proof, in backticks')
+            fail(f'confirm-level result needs a ## {SOURCES} section listing, in backticks, the files that hold the '
+                 f'numbers, the proof or the check output')
         lost = [p for p in paths if not ((root / p).exists() or (path / p).exists())]
         if lost:
             fail(f"sources not found: {', '.join(lost)}")
-        if e['kind'] == 'proof':
-            if 'none' in verdicts.values():
-                fail('a proof settles its statement: give support (it is the claim) or against (it is the negation)')
-            ev['proof'] = check_proof(root, st, e, text)
-            note = (f" — Lean accepted `{ev['proof']['theorem']}` (axioms: {', '.join(ev['proof']['axioms']) or 'none'});"
-                    f" counts once a human runs `c review`")
-        elif not e['demoted'] and section(read(path / 'design.md'), CRITERIA) != e['criteria']:
+        if not e['demoted'] and section(read(path / 'design.md'), CRITERIA) != e['criteria']:
             ev['demoted'] = 'criteria changed after start'
             note = f' — CRITERIA CHANGED AFTER START, so {e["id"]} counts as explore level'
+        reviewer = review_rules(root)[e['kind']]
+        if reviewer != 'none' and not (e['demoted'] or ev.get('demoted')) and 'support' in verdicts.values():
+            if reviewer == 'other' and not a.who:
+                fail(f"review.{e['kind']} is other: close with --who <name>, so the review can come from someone else")
+            note += f" — support counts once {REVIEWED_BY[reviewer]} runs `c review`"
+    if a.who:
+        ev['who'] = a.who
     append(root, st, ev)
     return (f"{e['id']} done: {', '.join(f'{k}={v}' for k, v in verdicts.items()) or 'no claims'}{note}"
             + lessons(root, st, 'e.close', e=e))
@@ -1547,16 +1444,23 @@ def cmd_t(root, st, a):
         append(root, st, {'op': 't.park', 'id': t['id'], 'reason': one_line(a.args[1:], 'reason')})
         return f"{t['id']} parked"
     if a.action == 'open':
-        if t['status'] != 'parked':
-            fail(f"{t['id']} is {t['status']}, not parked")
+        if t['status'] not in ('parked', 'failed'):
+            fail(f"{t['id']} is {t['status']}: only a parked or a failed task opens again")
+        was = t['status']
         append(root, st, {'op': 't.open', 'id': t['id']})
-        return f"{t['id']} open"
+        resumed = [k for k in t['serves'] if k.startswith('E') and st.E[k]['status'] in ('open', 'running')
+                   and not failed_tasks(st, st.E[k])] if was == 'failed' else []
+        return f"{t['id']} open" + (f" to redo; {', '.join(resumed)} resumed" if resumed else '')
     if a.action == 'done':
         if t['status'] not in ('open', 'claimed'):
             fail(f"{t['id']} is {t['status']}")
         append(root, st, {'op': 't.done', 'id': t['id'], 'ok': not a.fail, 'note': a.note})
         if a.fail:
-            return f"{t['id']} failed" + lessons(root, st, 'fail', t=t) + '\n' + FAIL_HINT.format(id=t['id'])
+            held = [k for k in t['serves'] if k.startswith('E') and st.E[k]['status'] in ('open', 'running')]
+            note = (f"; {', '.join(held)} suspended until the work is redone (`t open {t['id']}`) or closed as "
+                    f"stopped" if held else '')
+            return (f"{t['id']} failed{note}" + lessons(root, st, 'fail', t=t) + '\n'
+                    + FAIL_HINT.format(id=t['id']))
         return (f"{t['id']} done" + (f" (done when: {t['done_when']})" if t.get('done_when') else '')
                 + lessons(root, st, 't.done', t=t))
     if a.action == 'drop':
@@ -1629,6 +1533,7 @@ def parser():
     s.add_argument('--from', dest='origin')
     s.add_argument('--bounded', action='store_true')
     s.add_argument('--unbounded', action='store_true')
+    s.add_argument('--who')
     s = sub.add_parser('e')
     s.add_argument('action', choices=['new', 'link', 'promote', 'demote', 'start', 'log', 'close'])
     s.add_argument('args', nargs='*')
@@ -1638,6 +1543,7 @@ def parser():
     s.add_argument('--status')
     s.add_argument('--verdict')
     s.add_argument('--reason')
+    s.add_argument('--who')
     s = sub.add_parser('t')
     s.add_argument('action', choices=['add', 'claim', 'note', 'park', 'open', 'done', 'drop', 'ready'])
     s.add_argument('--done-when', dest='done_when')
@@ -1671,7 +1577,6 @@ def main(argv=None):
             pass
     a = parser().parse_args(argv)
     if a.cmd == 'e':
-        a.level_given = a.level is not None
         a.level = a.level or 'explore'
     if a.cmd == 'c' and a.bounded and a.unbounded:
         print('qcet: --bounded or --unbounded, not both', file=sys.stderr)

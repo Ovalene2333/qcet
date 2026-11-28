@@ -17,14 +17,14 @@ Q question ──< C claim ──< E evidence ──< T task
 | | what it holds | state | who decides |
 | --- | --- | --- | --- |
 | Q | what we want to know or achieve | open / parked | the human |
-| C | a checkable statement | proved / refuted / confirmed / contested / running / hint / untested | **derived**, never written |
-| E | one experiment, computation or Lean proof | open / running / done / stopped; explore or confirm level | its result and the rules |
+| C | a checkable statement | confirmed / awaiting review / contested / running / hint / untested | **derived**, never written |
+| E | one experiment, computation or proof | open / running / suspended / done / stopped; explore or confirm level | its result and the rules |
 | T | a unit of work | open / claimed / done / failed / dropped | whoever does it |
 
 Two rules hold everywhere:
 
 1. **Tiers flow up only through evidence.** Finishing tasks never makes a claim stronger.
-2. **A failed task can only stop its evidence.** It never counts as evidence against anything.
+2. **A failed task suspends its evidence until the work is redone.** It never counts as evidence against anything.
 
 ### Evidence kinds
 
@@ -32,30 +32,43 @@ Two rules hold everywhere:
 | --- | --- | --- |
 | `experiment` | criteria committed before the run; cases not looked at | confirmed |
 | `computation` | exhaustive check of a `--bounded` claim | confirmed for bounded claims; for unbounded ones a hint (but one counterexample still contests) |
-| `proof` | Lean 4 theorem statement committed before start; at close Lean accepts the file, the statement is verbatim, `#print axioms` shows only `propext`, `Classical.choice`, `Quot.sound` | proved / refuted, after a human `c review` |
+| `proof` | the statement, the check command and the output that passes, committed before start (for Lean: exit code 0, `#print axioms` listing only `propext`, `Classical.choice`, `Quot.sound`) | confirmed |
 
 The kind belongs to each piece of evidence, not to the project: one question often mixes all three
-(compute, conjecture, test on new cases, prove).
+(compute, conjecture, test on new cases, prove). Every kind is checked the same way: the criteria say what is run
+and what passes, the agent runs it, and the output goes under `## Sources`. qcet runs no checker itself.
 
 ### Tiers
 
-- **proved** / **refuted**: a Lean proof of the claim / of its negation, reviewed by a human as saying what the claim says.
-- **proved, statement unreviewed**: Lean accepted the proof; nobody has yet checked the statement against the wording.
-- **confirmed**: a confirm-level empirical *support* for the current wording, and no unexplained confirm-level *against*.
-- **contested**: an unexplained confirm-level *against* (including an unreviewed refutation), or an inconsistency.
+- **confirmed**: a confirm-level *support* for the current wording, and no unexplained confirm-level *against*.
+- **confirmed, awaiting review**: the same, for an evidence kind the project sends to review, before the review.
+- **contested**: an unexplained confirm-level *against*.
 - **running**: evidence in progress, nothing finished yet.
 - **hint**: only explore-level, demoted, weakened or unbounded-computation support.
 - **untested**: nothing.
 
-Dependencies (`--uses`, `c depend`): an empirically *confirmed* claim cannot rest on claims that are not at least
-confirmed. A Lean-proved claim is not capped: the kernel checked the whole chain it uses. Its proof must declare
-which other claims' theorems it cites (`c depend`), or the close is refused.
+Dependencies (`--uses`, `c depend`): a *confirmed* claim cannot rest on claims that are not confirmed.
 
-Contradictions are errors, not tiers: *proved* together with a confirm-level *against*, or *refuted* together with a
-*support*, means a proof, a refutation or a Lean statement is wrong.
+### Review
 
-Only the top of the chain needs human eyes: the Lean statement of each registered claim and the definitions it uses.
-Helper lemmas inside a proof are not claims and need no review.
+By default the agent's verdict is what counts. A project can ask for review per evidence kind in
+`.qcet/config.json`:
+
+```json
+"review": {"experiment": "none", "computation": "none", "proof": "human"}
+```
+
+`human`: support counts once a human runs `c review C1 E3 ok "notes"` (an interactive terminal, or `QCET_HUMAN=1`
+set by the human). For a proof, the human checks that the formal statement says what the claim says, including its
+definitions; helper lemmas are not claims and need no review. `other`: the evidence is closed with `--who`, and
+someone else reviews with a different `--who` (another agent, or CI). `reject` keeps the support from counting.
+Evidence *against* never waits for review.
+
+### When a task fails
+
+A failed task suspends the evidence it serves: `brief` and STATE.md show it as suspended, and its criteria stay
+frozen. Redo the work (`t open T1`, then claim it again) and the evidence resumes; or close the evidence as
+`stopped` to give it up. Closing it as done while a task is failed is refused: a crash is not a result.
 
 ### Explore and confirm
 
@@ -92,9 +105,10 @@ Tasks vary too much for fixed documents, so qcet fixes only *when* memory is sho
 `e.new:proof` limits a moment to one evidence kind; a task counts as the kinds of the evidence it serves. `if` needs
 one of the words in the evidence or task at hand: its text, design, claims and linked document (at `brief`, the open
 work). Commands print entry titles only; `qcet.py m show <moment> --for <id> --full` prints the entries, `qcet.py m`
-lists the files. Pushed sections enter the agent's context, so `check` holds them to one-line entries with a source
-and to limits (12 entries, 500 characters, 80-character titles; set in `.qcet/config.json`). Everything else in the
-folder is free. `brief` also lists the commits of the last 48 hours that touched AGENTS.md or memory.
+lists the files. Pushed sections enter the agent's context, so `check` warns when they break the one-line format,
+lack a source or pass the limits (12 entries, 500 characters, 80-character titles; set in `.qcet/config.json`), and
+commands print only the first entries of a long section. Nothing in memory blocks a command or a commit. Everything
+else in the folder is free. `brief` also lists the commits of the last 48 hours that touched AGENTS.md or memory.
 
 AGENTS.md holds the project's must-read text and a block that qcet writes (`init`) and upgrades (`qcet.py agents`).
 `check` warns when the block is out of date or edited by hand, and when the must-read grows past 60 non-blank lines.
@@ -106,31 +120,34 @@ AGENTS.md holds the project's must-read text and a block that qcet writes (`init
 
 | project | E (what counts as evidence) | T (the work) |
 | --- | --- | --- |
-| math | derivation and computation at explore level; computation confirms only `--bounded` claims; a Lean proof proves | run Lean locally or on a server |
-| ML / CS experiments | experiment design, criteria committed before the run | get GPUs and compute; a crashed job stops the evidence, it is not a negative result |
+| math | derivation and computation at explore level; computation confirms only `--bounded` claims; a proof (e.g. Lean) is checked like a test | run Lean locally or on a server |
+| ML / CS experiments | experiment design, criteria committed before the run | get GPUs and compute; a crashed job suspends the evidence until redone, it is not a negative result |
 | bug fix (`--mode dev`) | reproduce, then a regression test that fails before and passes after | the fix itself |
 | "nobody has done X" | a declared search, as a bounded claim ("in these venues, before this date") | the searching and reading |
 | setup, chores, reviews | none needed | a task with `--done-when` and, if it needs a page, `--doc` linking an ordinary document |
 
 ## What the tool refuses
 
-- closing evidence as done while a task serving it failed (close it as `stopped` instead);
+Only steps where the wrong path looks fine and would quietly corrupt a result (see DESIGN.md, decision 21):
+
+- closing evidence as done while a task serving it failed (the evidence is suspended: redo the task, or close it as
+  `stopped`);
 - giving verdicts for stopped evidence;
 - closing without a verdict for every claim the evidence serves;
 - closing while `result.md` is still the template;
 - starting confirm-level evidence whose criteria are empty or not committed;
 - closing confirm-level evidence without a `## Sources` section of existing files;
-- closing a proof whose statement changed, is not verbatim in the Lean file, lacks `#print axioms`, fails to check,
-  depends on `sorryAx` or other non-standard axioms, or cites other claims' theorems without `c depend`;
-- `c review` from a non-interactive shell (agents), unless the human sets `QCET_HUMAN=1`;
+- `c review` from a non-interactive shell (agents) where the config asks for a human, unless the human sets
+  `QCET_HUMAN=1`; and by the closer of the evidence where it asks for someone else;
 - linking new claims to confirm-level evidence after it started;
 - claiming a task whose dependencies are not done;
 - two commands writing at once: a lock in `.qcet/` serialises them (found by the many-agents scenario);
-- a design with two `## Criteria` (or `## Statement`) sections;
-- a pushed memory section with bullets that are not one-line entries with a bold title and a source, or over its
-  limits, and an unknown moment or evidence kind in a `when` comment (`check` errors, so the hook blocks the commit);
+- a design with two `## Criteria` sections;
 - `init` where AGENTS.md has a broken qcet block;
 - hand edits to `.qcet/events.jsonl` (sequence gaps) or `STATE.md` (`check` fails, and the git hook blocks the commit).
+
+Warned by `check`, never refused: memory format and size, a long must-read, an outdated qcet block in AGENTS.md,
+suspended evidence, support awaiting review.
 
 ## Quick start
 
@@ -154,14 +171,17 @@ AGENTS.md              the project's must-read, then the qcet block (generated; 
 .qcet-memory/          how to work here: hand-edited notes, some sections pushed at moments
 qcet.py                this tool, copied in
 .qcet/events.jsonl     append-only event stream; the only state, written only by qcet.py
-.qcet/config.json      mode, Lean check, memory limits
+.qcet/config.json      mode, review, memory limits
 STATE.md               generated overview
 evidence/E<n>_<slug>/  design.md, log.md, result.md
 ```
 
 ## Status
 
-Version 0.3 (memory). Version 0.1 was tried on one small number-theory pilot; the Lean path is so far tested only against a stand-in for Lean. See `docs/DESIGN.md` for decisions and open questions.
+Version 0.4: proofs are checked like tests, review is configurable per evidence kind, a failed task suspends its
+evidence, and memory problems are warnings. Version 0.1 was tried on one small number-theory pilot. See
+`docs/DESIGN.md` for decisions and open questions. Upgrading from 0.3: proofs no longer wait for a human review
+unless the config asks for it (`"review": {"proof": "human"}`), and `proof_check` in the config is no longer read.
 
 ## Tests
 

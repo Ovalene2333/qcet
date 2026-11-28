@@ -148,14 +148,15 @@ to see, and closing it late corrupts nothing.
 ## Found by the scenario walk-through (tests/test_scenarios.py)
 
 - 50 commands started at once on Linux corrupted the event stream (6 of 50 landed, seq clash, project stuck). Fixed:
-  every state-changing command holds `.qcet/lock`.
+  every state-changing command holds an OS advisory lock on `.qcet/lock`; the lock file persists so stale-lock
+  reclamation cannot race with a new owner, and the OS releases the lock when a process exits.
 - `mode` was read from the init event while `config.json` also held it; editing the config did nothing. The vocabulary
   now comes from the config only.
 - Appending `## Criteria` to a template that already has one left the first, empty section in force. Two sections of
   the same name are now refused.
 - Parking a task needed a status (`t park` / `t open`), as traceroute's `defer` did.
-- On Windows, a waiting command that read the lock file kept its holder from deleting it (WinError 32), so the lock
-  stayed behind and every other command waited out its 120 s. Waiting now only stats the file, and release retries.
+- On Windows, a waiting command that read the lock file kept its holder from deleting it (WinError 32). The persistent
+  advisory lock file avoids deletion while another process is waiting; the OS releases the byte-range lock on exit.
 
 ## Found by the pilot (Lean, Erdős 16 variant, 2026-11-28)
 

@@ -61,6 +61,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -72,7 +73,6 @@ CONFIG = 'config.json'
 VIEW = 'STATE.md'
 LOCK = 'lock'
 LOCK_WAIT = 120      # seconds a command waits for another one to finish
-LOCK_STALE = 3600    # a lock older than this was left by a crashed command
 EVIDENCE = 'evidence'
 DRAFT_MARK = '<!-- qcet:draft'
 CRITERIA = 'Criteria'
@@ -133,7 +133,7 @@ RESULT_TEMPLATE = """# {id} result
 LOG_TEMPLATE = '# {id} log\n\n'
 
 GITATTRIBUTES = '# qcet state files keep LF line endings on every platform\n.qcet/** text eol=lf\nSTATE.md text eol=lf\n'
-GITIGNORE = '# qcet: held only while a command runs\n.qcet/lock\n'
+GITIGNORE = '# qcet: persistent file used for advisory command locking\n.qcet/lock\n'
 
 # ---------- AGENTS.md and memory (M) ----------
 
@@ -257,6 +257,23 @@ def read(path):
 def write(path, text):
     with open(path, 'w', encoding='utf-8', newline='\n') as fh:   # Path.write_text has no newline= before 3.10
         fh.write(text)
+
+
+def write_atomic(path, text):
+    path = Path(path)
+    fd, tmp = tempfile.mkstemp(prefix=path.name + '.', suffix='.tmp', dir=path.parent)
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8', newline='\n') as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def section(text, title):
@@ -469,47 +486,83 @@ def load(root):
 
 @contextlib.contextmanager
 def locked(root):
-    """One writer at a time: concurrent commands would otherwise append the same seq."""
+    """One writer at a time, using an OS lock released automatically if a process exits."""
     path = root / STATE_DIR / LOCK
-    start = time.time()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fh = open(path, 'a+b')
+    if os.name == 'nt':
+        import msvcrt
+        fh.seek(0, os.SEEK_END)
+        if fh.tell() == 0:
+            fh.write(b'\0')
+            fh.flush()
+        def acquire():
+            fh.seek(0)
+            msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+        def release():
+            fh.seek(0)
+            msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+    else:
+        import fcntl
+        def acquire():
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        def release():
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+    start = time.monotonic()
     while True:
         try:
-            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-            os.write(fd, str(os.getpid()).encode())
-            os.close(fd)
+            acquire()
             break
-        except (FileExistsError, PermissionError):   # Windows: PermissionError while a deletion is pending
-            # Only stat while waiting: on Windows a file another process has open cannot be deleted, so reading
-            # the lock here would keep its holder from releasing it.
-            try:
-                if time.time() - path.stat().st_mtime > LOCK_STALE:
-                    path.unlink()
-                    continue
-            except OSError:
-                pass             # released or being released just now: try again after the pause
-            if time.time() - start > LOCK_WAIT:
-                try:
-                    holder = read(path).strip()
-                except OSError:
-                    holder = ''
-                fail(f'another qcet command (pid {holder or "?"}) is still running; if none is, delete {path}')
+        except OSError:
+            if time.monotonic() - start > LOCK_WAIT:
+                fh.close()
+                fail(f'another qcet command is still running; timed out waiting for {path}')
             time.sleep(0.05)
     try:
         yield
     finally:
-        for _ in range(500):     # Windows: another process may have the file open for an instant
-            try:
-                path.unlink()
-                break
-            except FileNotFoundError:
-                break
-            except PermissionError:
-                time.sleep(0.01)
+        try:
+            release()
+        finally:
+            fh.close()
+
+
+def _read_config(root):
+    path = root / STATE_DIR / CONFIG
+    try:
+        raw = json.loads(read(path)) if path.is_file() else {}
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        fail(f'{STATE_DIR}/{CONFIG}: cannot read valid JSON ({exc})')
+    if not isinstance(raw, dict):
+        fail(f'{STATE_DIR}/{CONFIG}: expected a JSON object')
+    return {**DEFAULT_CONFIG, **raw}
+
+
+def config_value_problems(cfg):
+    out = []
+    if not isinstance(cfg['mode'], str) or cfg['mode'] not in MODES:
+        out.append(('error', f'{STATE_DIR}/{CONFIG}: mode is {cfg["mode"]!r}; use one of {", ".join(MODES)}'))
+    rules = cfg['review']
+    if not isinstance(rules, dict):
+        out.append(('error', f'{STATE_DIR}/{CONFIG}: "review" maps evidence kinds to one of {", ".join(REVIEWERS)}'))
+    else:
+        out += [('error', f'{STATE_DIR}/{CONFIG}: review.{k} is {v!r}; use one of {", ".join(REVIEWERS)}')
+                for k, v in rules.items() if v not in REVIEWERS]
+        out += [('error', f'{STATE_DIR}/{CONFIG}: review.{k}: no such evidence kind ({", ".join(KINDS)})')
+                for k in rules if k not in KINDS]
+    for key in ('memory_max_entries', 'memory_max_chars', 'memory_max_title', 'agents_max_lines'):
+        value = cfg[key]
+        if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+            out.append(('error', f'{STATE_DIR}/{CONFIG}: {key} must be a non-negative integer'))
+    return out
 
 
 def config(root):
-    path = root / STATE_DIR / CONFIG
-    return {**DEFAULT_CONFIG, **(json.loads(read(path)) if path.is_file() else {})}
+    cfg = _read_config(root)
+    problems = config_value_problems(cfg)
+    if problems:
+        fail(problems[0][1])
+    return cfg
 
 
 def review_rules(root):
@@ -519,14 +572,10 @@ def review_rules(root):
 
 
 def config_problems(root):
-    rules = config(root).get('review')
-    if not isinstance(rules, dict):
-        return [('error', f'{STATE_DIR}/{CONFIG}: "review" maps evidence kinds to one of {", ".join(REVIEWERS)}')]
-    out = [('error', f'{STATE_DIR}/{CONFIG}: review.{k} is {v!r}; use one of {", ".join(REVIEWERS)}')
-           for k, v in rules.items() if v not in REVIEWERS]
-    out += [('error', f'{STATE_DIR}/{CONFIG}: review.{k}: no such evidence kind ({", ".join(KINDS)})')
-            for k in rules if k not in KINDS]
-    return out
+    try:
+        return config_value_problems(_read_config(root))
+    except QcetError as exc:
+        return [('error', str(exc))]
 
 
 def edir(root, e):
@@ -703,7 +752,10 @@ def check(root, st=None):
         st = st or load(root)
     except QcetError as exc:
         return [('error', str(exc))]
-    problems += config_problems(root)
+    config_errors = config_problems(root)
+    problems += config_errors
+    if config_errors:
+        return problems
     review = review_rules(root)
     views, loops = derive(st, review)
     for loop in loops:
@@ -1154,7 +1206,9 @@ def append(root, st, ev):
     st.apply(ev)
     with open(root / STATE_DIR / EVENTS, 'a', encoding='utf-8', newline='\n') as fh:
         fh.write(json.dumps(ev, ensure_ascii=False) + '\n')
-    write(root / VIEW, render(st, root))
+        fh.flush()
+        os.fsync(fh.fileno())
+    write_atomic(root / VIEW, render(st, root))
     return ev
 
 
@@ -1625,6 +1679,7 @@ def main(argv=None):
             if not a.quiet and not problems:
                 print('check ok')
             return 1 if any(lvl == 'error' for lvl, _ in problems) else 0
+        config(root)
         if a.cmd == 'hooks':
             print(cmd_hooks(root, a))
             return 0
@@ -1637,7 +1692,7 @@ def main(argv=None):
         with locked(root):
             st = load(root)
             if a.cmd == 'render':
-                write(root / VIEW, render(st, root))
+                write_atomic(root / VIEW, render(st, root))
                 print(f'wrote {VIEW}')
                 return 0
             print({'q': cmd_q, 'c': cmd_c, 'e': cmd_e, 't': cmd_t}[a.cmd](root, st, a))

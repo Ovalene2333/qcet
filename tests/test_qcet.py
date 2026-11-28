@@ -305,10 +305,47 @@ class TestReview(Base):
             self.refused('c', 'review', 'C1', eid, 'ok', 'x', contains='only confirm-level support')
 
     def test_bad_review_config_is_an_error(self):
-        self.set_config(review={'proof': 'lean', 'poem': 'human'})
+        cfg = self.root / '.qcet' / 'config.json'
+        data = json.loads(cfg.read_text(encoding='utf-8'))
+        data['review'] = {'proof': 'lean', 'poem': 'human'}
+        cfg.write_text(json.dumps(data), encoding='utf-8')
         errors = [m for lvl, m in qcet.check(self.root) if lvl == 'error']
         self.assertTrue(any("review.proof is 'lean'" in m for m in errors), errors)
         self.assertTrue(any('review.poem: no such evidence kind' in m for m in errors), errors)
+
+    def test_malformed_config_is_reported_by_check(self):
+        cfg = self.root / '.qcet' / 'config.json'
+        cfg.write_text('{', encoding='utf-8')
+        problems = qcet.check(self.root)
+        self.assertTrue(any('cannot read valid JSON' in message for _, message in problems), problems)
+
+    def test_invalid_config_is_reported_by_check(self):
+        cfg = self.root / '.qcet' / 'config.json'
+        data = json.loads(cfg.read_text(encoding='utf-8'))
+        data['review'] = {'proof': 'invalid'}
+        cfg.write_text(json.dumps(data), encoding='utf-8')
+        problems = qcet.check(self.root)
+        self.assertTrue(any('review.proof is' in message for _, message in problems), problems)
+
+    def test_invalid_config_refuses_mutation_before_appending(self):
+        cfg = self.root / '.qcet' / 'config.json'
+        data = json.loads(cfg.read_text(encoding='utf-8'))
+        data['mode'] = []
+        cfg.write_text(json.dumps(data), encoding='utf-8')
+        before = len(qcet.load(self.root).Q)
+        code, _, err = self.run_cli('q', 'add', 'q')
+        self.assertEqual(code, 2)
+        self.assertIn('mode is', err)
+        self.assertEqual(len(qcet.load(self.root).Q), before)
+
+    def test_atomic_view_write_preserves_existing_file_on_error(self):
+        path = self.root / 'STATE.md'
+        path.write_text('old', encoding='utf-8')
+        with mock.patch.object(qcet.os, 'replace', side_effect=OSError('disk error')):
+            with self.assertRaises(OSError):
+                qcet.write_atomic(path, 'new')
+        self.assertEqual(path.read_text(encoding='utf-8'), 'old')
+        self.assertEqual(list(self.root.glob('STATE.md.*.tmp')), [])
 
     def test_reviews_written_by_0_3_still_count(self):
         events = [{'op': 'init', 'mode': 'research'}, {'op': 'q.add', 'id': 'Q1', 'text': 'q'},

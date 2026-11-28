@@ -160,7 +160,9 @@ class ManyAgents(Base):
         st = qcet.load(self.root)
         self.assertEqual(len(st.T), 30)
         self.assertEqual(qcet.check(self.root), [])
-        self.assertFalse((self.root / '.qcet' / 'lock').exists())
+        self.assertTrue((self.root / '.qcet' / 'lock').is_file())
+        with qcet.locked(self.root):
+            pass
 
 
 if __name__ == '__main__':

@@ -473,6 +473,20 @@ class TestTasks(Base):
         self.refused('t', 'add', 'x', '--serves', 'E9', contains='no E9')
         self.refused('t', 'claim', 'X1', contains='not an id')
 
+    def test_done_when_doc_and_note(self):
+        self.refused('t', 'add', 'set up', '--doc', 'notes/setup.md', contains='does not exist')
+        (self.root / 'notes').mkdir()
+        (self.root / 'notes' / 'setup.md').write_text('# setup', encoding='utf-8')
+        self.ok('t', 'add', 'set up', '--doc', 'notes/setup.md', '--done-when', 'smoke file checks')
+        self.ok('t', 'note', 'T1', 'waiting for the human to arrange the download')
+        state = (self.root / 'STATE.md').read_text(encoding='utf-8')
+        self.assertIn('[set up](notes/setup.md) — waiting for the human', state)
+        self.assertIn('| smoke file checks |', state)
+        self.assertIn('done when: smoke file checks', self.ok('t', 'done', 'T1'))
+        self.assertIn('waiting for the human', (self.root / 'STATE.md').read_text(encoding='utf-8'))
+        (self.root / 'notes' / 'setup.md').unlink()
+        self.assertTrue(any('setup.md is missing' in m for _, m in qcet.check(self.root)))
+
 
 class TestIntegrity(Base):
     def test_hand_edited_view_detected(self):

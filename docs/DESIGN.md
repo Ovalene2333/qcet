@@ -13,7 +13,9 @@ left to other tools.
 
 1. Rules are sorted by how hard they can be enforced: refused by the CLI or git hook > detected by `check` > printed by
    the command that needs it > written in AGENTS.md. Only the last kind stays in the prompt.
-2. Q/C/E is the core; T is deliberately minimal (id, status, serves, deps) and could be backed by another tracker.
+2. Q/C/E is the core; T is deliberately minimal (id, status, serves, deps, a free-text done-when, an optional link
+   to any document, a note) and could be backed by another tracker. Tasks are too varied to type: a setup brief or
+   a review request is an ordinary document the task links to.
 3. One append-only event stream holds all state, so claim rewording, acceptance and weakening keep their history.
    STATE.md is generated. Criteria are frozen by recording their text and commit at `e start` and comparing
    text at close; no file hashing.

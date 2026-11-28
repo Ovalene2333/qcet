@@ -37,8 +37,8 @@ Usage (from anywhere inside the project):
   qcet.py e log E1 "text"
   qcet.py e close E1 --status done --verdict C1=support,C2=none
   qcet.py e close E1 --status stopped --reason "why"
-  qcet.py t add "text" [--serves E1,C2] [--deps T1]
-  qcet.py t claim T1 [--who name] | t done T1 [--fail] [--note "..."] | t drop T1 "why" | t ready
+  qcet.py t add "text" [--serves E1,C2] [--deps T1] [--done-when "..."] [--doc path]
+  qcet.py t claim T1 [--who name] | t note T1 "..." | t done T1 [--fail] [--note "..."] | t drop T1 "why" | t ready
   qcet.py hooks install git
 
 State lives in .qcet/events.jsonl (append-only, written only by this tool); STATE.md is generated.
@@ -352,7 +352,11 @@ class State:
         for k in ev.get('serves', []) + ev.get('deps', []):
             self.get(k)
         self.T[ev['id']] = {'id': ev['id'], 'text': ev['text'], 'serves': list(ev.get('serves', [])),
-                            'deps': list(ev.get('deps', [])), 'status': 'open', 'who': None, 'note': None}
+                            'deps': list(ev.get('deps', [])), 'status': 'open', 'who': None, 'note': None,
+                            'done_when': ev.get('done_when'), 'doc': ev.get('doc')}
+
+    def op_t_note(self, ev):
+        self.get(ev['id'])['note'] = ev['note']
 
     def op_t_claim(self, ev):
         t = self.get(ev['id'])
@@ -362,7 +366,7 @@ class State:
     def op_t_done(self, ev):
         t = self.get(ev['id'])
         t['status'] = 'done' if ev.get('ok', True) else 'failed'
-        t['note'] = ev.get('note')
+        t['note'] = ev.get('note') or t['note']
 
     def op_t_drop(self, ev):
         t = self.get(ev['id'])
@@ -559,11 +563,13 @@ def render(st, root):
                        f"| {e['status']} | {', '.join(e['claims'])} | {verdicts} | {note} |")
         out.append('')
     if st.T:
-        out += ['## Tasks', '', '| id | status | serves | deps | text |', '| --- | --- | --- | --- | --- |']
+        out += ['## Tasks', '', '| id | status | serves | deps | text | done when |',
+                '| --- | --- | --- | --- | --- | --- |']
         for t in st.T.values():
             status = t['status'] + (f" ({t['who']})" if t['who'] and t['status'] == 'claimed' else '')
-            text = t['text'] + (f" — {t['note']}" if t['note'] else '')
-            out.append(f"| {t['id']} | {status} | {', '.join(t['serves'])} | {', '.join(t['deps'])} | {text} |")
+            text = (f"[{t['text']}]({t['doc']})" if t.get('doc') else t['text']) + (f" — {t['note']}" if t['note'] else '')
+            out.append(f"| {t['id']} | {status} | {', '.join(t['serves'])} | {', '.join(t['deps'])} | {text} "
+                       f"| {t.get('done_when') or ''} |")
         out.append('')
     return '\n'.join(out).rstrip() + '\n'
 
@@ -586,6 +592,9 @@ def check(root, st=None):
             problems.append(('error', f"{e['id']} is done although tasks {failed} serving it failed"))
         if e['demoted'] and e['level'] == 'confirm':
             problems.append(('warn', f"{e['id']} counts as explore level: {e['demoted']}"))
+    for t in st.T.values():
+        if t.get('doc') and not (root / t['doc']).exists():
+            problems.append(('error', f"{t['id']}: linked document {t['doc']} is missing"))
     for k, v in views.items():
         for msg in v['inconsistent']:
             problems.append(('error', f'{k} is inconsistent: {msg}; a proof, a refutation or a Lean statement is wrong'))
@@ -1002,9 +1011,17 @@ def cmd_t(root, st, a):
             st.get(k)
         if any(not d.startswith('T') for d in deps):
             fail('--deps takes task ids')
-        key = st.next_id('T')
-        append(root, st, {'op': 't.add', 'id': key, 'text': one_line(a.args, 'task'), 'serves': serves, 'deps': deps})
-        return key
+        ev = {'op': 't.add', 'id': st.next_id('T'), 'text': one_line(a.args, 'task'), 'serves': serves, 'deps': deps}
+        if a.done_when:
+            ev['done_when'] = one_line([a.done_when], '--done-when')
+        if a.doc:
+            doc = Path(a.doc)
+            doc = (Path(os.getcwd()) / doc).resolve() if not doc.is_absolute() else doc
+            if not doc.exists():
+                fail(f'{a.doc} does not exist: write the document first, then link it')
+            ev['doc'] = os.path.relpath(doc, root).replace(os.sep, '/')
+        append(root, st, ev)
+        return ev['id']
     t = st.get(need(a.args, 'T id'))
     if a.action == 'claim':
         if t['status'] != 'open':
@@ -1014,11 +1031,16 @@ def cmd_t(root, st, a):
             fail(f"{t['id']} waits for {', '.join(blocked)}")
         append(root, st, {'op': 't.claim', 'id': t['id'], 'who': a.who})
         return f"{t['id']} claimed"
+    if a.action == 'note':
+        append(root, st, {'op': 't.note', 'id': t['id'], 'note': one_line(a.args[1:], 'note')})
+        return f"{t['id']}: {t['note']}"
     if a.action == 'done':
         if t['status'] not in ('open', 'claimed'):
             fail(f"{t['id']} is {t['status']}")
         append(root, st, {'op': 't.done', 'id': t['id'], 'ok': not a.fail, 'note': a.note})
-        return f"{t['id']} {'failed' if a.fail else 'done'}"
+        return f"{t['id']} {'failed' if a.fail else 'done'}" + (
+            f" (done when: {t['done_when']})"
+            if t.get('done_when') and not a.fail else '')
     if a.action == 'drop':
         if t['status'] in ('done', 'dropped'):
             fail(f"{t['id']} is {t['status']}")
@@ -1099,7 +1121,9 @@ def parser():
     s.add_argument('--verdict')
     s.add_argument('--reason')
     s = sub.add_parser('t')
-    s.add_argument('action', choices=['add', 'claim', 'done', 'drop', 'ready'])
+    s.add_argument('action', choices=['add', 'claim', 'note', 'done', 'drop', 'ready'])
+    s.add_argument('--done-when', dest='done_when')
+    s.add_argument('--doc')
     s.add_argument('args', nargs='*')
     s.add_argument('--serves')
     s.add_argument('--deps')

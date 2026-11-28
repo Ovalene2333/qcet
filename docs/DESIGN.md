@@ -2,12 +2,30 @@
 
 ## Why
 
-Agent harnesses already share AGENTS.md, a shell and git. Existing open-source tools constrain either single
+Agent harnesses already share AGENTS.md, a shell and git. Open-source agent tools on GitHub constrain either single
 commands (PreToolUse guards such as ptuf, AgentLint) or task workflow (Beads, Backlog.md, OpenSpec); research
-workspaces such as OpenResearch freeze runs after the fact. None found (GitHub agent workflow, task-tracking,
-research-workspace and guardrail projects, web search up to 2026-11-28) constrains what a result *means*: whether
-a claim may be stated, at what strength, given its evidence. That is what qcet does. Everything else stays small or is
-left to other tools.
+workspaces such as OpenResearch freeze runs after the fact. qcet constrains what a result *means*: whether a claim
+may be stated, at what strength, given its evidence. Several 2026 papers work on the same question, each for one kind
+of claim (see Related work). qcet covers experiments, exhaustive computations and Lean proofs in one model, and needs
+no service, key or package beyond Python's standard library. Everything else stays small or is left to other tools.
+
+## Related work (abstracts read 2026-11-28)
+
+- **EvidenceTree** (Bacon, Taboga, Larouche; NeurIPS 2026 workshop on e-values). Agents explore freely, then freeze a
+  claim: claim, measurement, test and error level are bound before outcomes, and the agent receives only a status and
+  a cumulative e-value computed from resources the provider holds. An append-only ledger keeps every result. In an
+  all-null adaptive search, discarding inconclusive results and retrying gave 53.98% false support; retaining them,
+  2.28%. Has what qcet lacks: verdicts the agent does not write, and error control across attempts.
+- **Assay** (Tiwari, Vass, Singh; arXiv 2609.36170). Claims about code ("tests pass") are bound to a hash of the code
+  they cover and go stale when it changes. HMAC-signed append-only JSONL ledger, status derived from it,
+  dependency-free Python CLI with an MCP server and git hooks. Has what qcet lacks: staleness and tamper evidence. Its
+  model-in-the-loop study is not run.
+- **CrossAudit** (Dong, Chen; arXiv 2608.28631). An agent from another vendor audits each increment against a
+  human-written rulebook; a model may block only by citing a rule. Records are git commits.
+- **Discovery Certification Protocol** (Ning et al.; arXiv 2609.09219). A registered model, information boundary and
+  budget; a deterministic verifier replays the decisions from frozen records.
+- **POPPER** (Huang et al.; ICML 2025, arXiv 2502.09858). Falsification experiments whose p-values become e-values, for
+  Type-I error control.
 
 ## Decisions
 
@@ -70,3 +88,7 @@ left to other tools.
   project (a `{rel}` placeholder) and the same checkout on both sides.
 - A proof check holds the lock while Lean runs (up to `proof_timeout`); other commands wait at most two minutes.
 - Agents on separate git branches each append to `events.jsonl`; merging two branches will conflict.
+- Verdicts for experiments and computations are written by the agent; the tool only checks that the criteria text is
+  unchanged. A check command committed with the criteria and run at close, as `proof_check` is, would remove that.
+- A confirm attempt closed as stopped shows only in the evidence table, not under its claim, so stop-and-retry is
+  invisible where the tier is read. This is the failure EvidenceTree measured.
